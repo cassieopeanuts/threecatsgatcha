@@ -1,3 +1,4 @@
+import { CHAR_ASSET_URLS, getCatAssets, PAW_ASSET_URLS } from '../assets/catAssets.ts';
 import { GAME_CONFIG } from '../config.ts';
 import type { GameSnapshot, Rarity, TileKind } from '../core/types.ts';
 import { t, type TranslationKey } from '../i18n/index.ts';
@@ -45,51 +46,132 @@ export function renderGachaView(
   const remainingSR = Math.max(1, GAME_CONFIG.gacha.hardPitySR - state.pity.sinceSR);
   const remainingSSR = Math.max(1, GAME_CONFIG.gacha.hardPitySSR - state.pity.sinceSSR);
 
+  let pullsInnerHtml = '';
+  if (state.lastPulls.length === 1) {
+    const entry = state.lastPulls[0];
+    const assets = getCatAssets(entry.cat);
+    const statusBadge = entry.isNew
+      ? `<span class="pull-tag pull-tag--new">${escapeHtml(t(locale, 'gacha.newCat'))}</span>`
+      : `<span class="pull-tag pull-tag--dup">${escapeHtml(
+          t(locale, 'gacha.duplicate', { shards: entry.shardsGranted }),
+        )}</span>`;
+    const pityBadge =
+      entry.triggeredPity !== 'none'
+        ? `<span class="pull-tag pull-tag--pity">${escapeHtml(
+            t(locale, 'gacha.pityTriggered', {
+              rarity: entry.triggeredPity.toUpperCase(),
+            }),
+          )}</span>`
+        : '';
+
+    pullsInnerHtml = `
+      <article
+        class="pull-hero-card pull-card--${entry.cat.rarity} pull-card--el-${entry.cat.element}"
+        data-testid="pull-card-${entry.cat.id}"
+      >
+        <div class="pull-hero-stage pull-hero-stage--${entry.cat.element}">
+          <img
+            class="pull-hero-char-img"
+            src="${assets.characterUrl}"
+            alt="${escapeHtml(t(locale, entry.cat.nameKey))}"
+          />
+          <img
+            class="pull-hero-paw-img"
+            src="${assets.pawFrontUrl}"
+            alt=""
+            width="36"
+            height="36"
+          />
+        </div>
+        <div class="pull-hero-info">
+          <div class="pull-hero-badges">
+            <span class="cat-badge rarity-${entry.cat.rarity}">${escapeHtml(entry.cat.symbol)}</span>
+            <span class="pull-element-pill pull-element-pill--${entry.cat.element}">
+              ${escapeHtml(t(locale, TILE_NAME_KEYS[entry.cat.element]))}
+            </span>
+          </div>
+          <div class="pull-hero-name">${escapeHtml(t(locale, entry.cat.nameKey))}</div>
+          <div class="pull-cat-rarity">${escapeHtml(t(locale, RARITY_KEYS[entry.cat.rarity]))}</div>
+          <div class="pull-hero-tagline">${escapeHtml(t(locale, entry.cat.taglineKey))}</div>
+          <div class="pull-tags">${statusBadge}${pityBadge}</div>
+        </div>
+      </article>
+    `;
+  } else if (state.lastPulls.length > 1) {
+    pullsInnerHtml = `
+      <div class="pull-results-grid">
+        ${state.lastPulls
+          .map((entry) => {
+            const assets = getCatAssets(entry.cat);
+            const statusBadge = entry.isNew
+              ? `<span class="pull-tag pull-tag--new">${escapeHtml(t(locale, 'gacha.newCat'))}</span>`
+              : `<span class="pull-tag pull-tag--dup">${escapeHtml(
+                  t(locale, 'gacha.duplicate', { shards: entry.shardsGranted }),
+                )}</span>`;
+            const pityBadge =
+              entry.triggeredPity !== 'none'
+                ? `<span class="pull-tag pull-tag--pity">${escapeHtml(
+                    t(locale, 'gacha.pityTriggered', {
+                      rarity: entry.triggeredPity.toUpperCase(),
+                    }),
+                  )}</span>`
+                : '';
+
+            return `
+              <article
+                class="pull-card pull-card--${entry.cat.rarity} pull-card--el-${entry.cat.element}"
+                data-testid="pull-card-${entry.cat.id}"
+              >
+                <div class="pull-card-top">
+                  <span class="cat-badge rarity-${entry.cat.rarity}">${escapeHtml(entry.cat.symbol)}</span>
+                  <img
+                    class="pull-paw-badge"
+                    src="${assets.pawFrontUrl}"
+                    alt=""
+                    title="${escapeHtml(t(locale, TILE_NAME_KEYS[entry.cat.element]))}"
+                    width="24"
+                    height="24"
+                  />
+                </div>
+                <div class="pull-portrait-stage pull-portrait-stage--${entry.cat.element}">
+                  <img
+                    class="pull-portrait-img"
+                    src="${assets.characterUrl}"
+                    alt="${escapeHtml(t(locale, entry.cat.nameKey))}"
+                  />
+                </div>
+                <div class="pull-cat-name">${escapeHtml(t(locale, entry.cat.nameKey))}</div>
+                <div class="pull-cat-rarity">${escapeHtml(t(locale, RARITY_KEYS[entry.cat.rarity]))}</div>
+                <div class="pull-tags">${statusBadge}${pityBadge}</div>
+              </article>
+            `;
+          })
+          .join('')}
+      </div>
+    `;
+  }
+
   const pullsHtml =
     state.lastPulls.length === 0
       ? ''
       : `
         <section class="panel-card gacha-results-card" data-testid="gacha-results">
           <h3 class="section-heading">${escapeHtml(t(locale, 'gacha.recentPulls'))}</h3>
-          <div class="pull-results-grid">
-            ${state.lastPulls
-              .map((entry) => {
-                const statusBadge = entry.isNew
-                  ? `<span class="pull-tag pull-tag--new">${escapeHtml(t(locale, 'gacha.newCat'))}</span>`
-                  : `<span class="pull-tag pull-tag--dup">${escapeHtml(
-                      t(locale, 'gacha.duplicate', { shards: entry.shardsGranted }),
-                    )}</span>`;
-                const pityBadge =
-                  entry.triggeredPity !== 'none'
-                    ? `<span class="pull-tag pull-tag--pity">${escapeHtml(
-                        t(locale, 'gacha.pityTriggered', {
-                          rarity: entry.triggeredPity.toUpperCase(),
-                        }),
-                      )}</span>`
-                    : '';
-
-                return `
-                  <article class="pull-card pull-card--${entry.cat.rarity}" data-testid="pull-card-${entry.cat.id}">
-                    <div class="pull-card-top">
-                      <span class="cat-badge rarity-${entry.cat.rarity}">${escapeHtml(entry.cat.symbol)}</span>
-                      <span class="paw-dot paw-dot--${entry.cat.element}" title="${escapeHtml(t(locale, TILE_NAME_KEYS[entry.cat.element]))}"></span>
-                    </div>
-                    <div class="pull-cat-name">${escapeHtml(t(locale, entry.cat.nameKey))}</div>
-                    <div class="pull-cat-rarity">${escapeHtml(t(locale, RARITY_KEYS[entry.cat.rarity]))}</div>
-                    <div class="pull-tags">${statusBadge}${pityBadge}</div>
-                  </article>
-                `;
-              })
-              .join('')}
-          </div>
+          ${pullsInnerHtml}
         </section>
       `;
 
   container.innerHTML = `
     <div class="tab-scroll-inner">
       <section class="panel-card gacha-banner-card">
+        <div class="gacha-showcase-stage" aria-hidden="true">
+          <img class="gacha-hero-paw gacha-hero-paw--left" src="${PAW_ASSET_URLS.sun.front}" alt="" width="34" height="34" />
+          <img class="gacha-hero-cat gacha-hero-cat--side" src="${CHAR_ASSET_URLS.mint}" alt="" />
+          <img class="gacha-hero-cat gacha-hero-cat--center" src="${CHAR_ASSET_URLS.sun}" alt="" />
+          <img class="gacha-hero-cat gacha-hero-cat--side" src="${CHAR_ASSET_URLS.plum}" alt="" />
+          <img class="gacha-hero-paw gacha-hero-paw--right" src="${PAW_ASSET_URLS.plum.front}" alt="" width="34" height="34" />
+        </div>
         <div class="banner-header">
-          <span class="banner-icon" aria-hidden="true">🎁</span>
           <div>
             <h2 class="banner-title">${escapeHtml(t(locale, 'gacha.bannerTitle'))}</h2>
             <p class="banner-desc">${escapeHtml(t(locale, 'gacha.bannerDesc'))}</p>
@@ -104,7 +186,8 @@ export function renderGachaView(
             ${escapeHtml(t(locale, 'gacha.pitySSR', { count: remainingSSR }))}
           </div>
           <div class="pity-pill pity-pill--spins" data-testid="gacha-spins">
-            🎟 ${escapeHtml(t(locale, 'hud.spins'))}: <strong>${state.spins}</strong>
+            <span class="ticket-glyph" aria-hidden="true">★</span>
+            ${escapeHtml(t(locale, 'hud.spins'))}: <strong>${state.spins}</strong>
           </div>
         </div>
       </section>

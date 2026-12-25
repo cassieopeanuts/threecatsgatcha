@@ -1,3 +1,4 @@
+import { CHAR_ASSET_URLS, getCatAssets, PAW_ASSET_URLS } from '../assets/catAssets.ts';
 import { GAME_CONFIG } from '../config.ts';
 import { getLevelById, LEVELS } from '../core/levels.ts';
 import type { GameSnapshot } from '../core/types.ts';
@@ -45,8 +46,10 @@ export function renderLevelResultModal(
               .map((catId) => {
                 const cat = CAT_BY_ID.get(catId);
                 if (!cat) return '';
+                const assets = getCatAssets(cat);
                 return `
                   <span class="unlock-cat-chip">
+                    <img class="unlock-cat-paw" src="${assets.pawFrontUrl}" alt="" width="18" height="18" />
                     <span class="cat-badge rarity-${cat.rarity}">${escapeHtml(cat.symbol)}</span>
                     <span>${escapeHtml(t(locale, cat.nameKey))}</span>
                   </span>
@@ -66,7 +69,10 @@ export function renderLevelResultModal(
     container.innerHTML = `
       <div class="modal-backdrop result-modal-backdrop" data-testid="level-result-modal" role="dialog" aria-modal="true">
         <div class="modal-card result-modal-card result-modal-card--win">
-          <div class="result-emoji" aria-hidden="true">🎉</div>
+          <div class="result-companion-stage result-companion-stage--win" aria-hidden="true">
+            <img class="result-companion-char" src="${CHAR_ASSET_URLS.sun}" alt="" />
+            <img class="result-companion-paw" src="${PAW_ASSET_URLS.sun.front}" alt="" width="34" height="34" />
+          </div>
           <h2 class="result-title">${escapeHtml(t(locale, 'modal.winTitle'))}</h2>
           <p class="result-subtitle">${escapeHtml(t(locale, 'modal.winSubtitle'))}</p>
 
@@ -81,7 +87,8 @@ export function renderLevelResultModal(
           </div>
 
           <div class="result-reward-banner ${rewardGrantedThisWin ? 'is-fresh' : 'is-claimed'}">
-            🎟 ${escapeHtml(rewardText)}
+            <span class="ticket-glyph" aria-hidden="true">★</span>
+            <span>${escapeHtml(rewardText)}</span>
           </div>
 
           ${unlockedCatsHtml}
@@ -116,7 +123,10 @@ export function renderLevelResultModal(
   container.innerHTML = `
     <div class="modal-backdrop result-modal-backdrop" data-testid="level-result-modal" role="dialog" aria-modal="true">
       <div class="modal-card result-modal-card result-modal-card--loss">
-        <div class="result-emoji" aria-hidden="true">😿</div>
+        <div class="result-companion-stage result-companion-stage--loss" aria-hidden="true">
+          <img class="result-companion-char" src="${CHAR_ASSET_URLS.berry}" alt="" />
+          <img class="result-companion-paw" src="${PAW_ASSET_URLS.berry.front}" alt="" width="34" height="34" />
+        </div>
         <h2 class="result-title">${escapeHtml(t(locale, 'modal.loseTitle'))}</h2>
         <p class="result-subtitle">${escapeHtml(t(locale, 'modal.loseSubtitle', { moves: extraMovesCount }))}</p>
 

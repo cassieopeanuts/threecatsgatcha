@@ -18,4 +18,8 @@ export {
   type PawMaterialSet,
   type PawVisualSpec,
 } from './pawMaterials.ts';
-export { createPawCoatTexture } from './pawTextures.ts';
+export {
+  createPawTextureBank,
+  disposePawTextureBank,
+  type PawTextureBank,
+} from './pawTextures.ts';

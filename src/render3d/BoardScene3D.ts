@@ -40,10 +40,7 @@ interface TileInstance {
   row: number;
   col: number;
   group: THREE.Group;
-  cushionMesh: THREE.Mesh;
-  padsMesh: THREE.Mesh;
-  coatMesh: THREE.Mesh;
-  sparklesMesh: THREE.Mesh | null;
+  pawMesh: THREE.Mesh;
 }
 
 interface MoveAnimEntry {
@@ -62,6 +59,19 @@ interface FlipAnimEntry {
   tile: TileInstance;
   kind: TileKind;
   angleRad: number;
+}
+
+interface SparkleParticle {
+  mesh: THREE.Mesh;
+  active: boolean;
+  elapsedMs: number;
+  lifeMs: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  spinX: number;
+  spinZ: number;
+  maxScale: number;
 }
 
 type AnimationPhase =
@@ -87,6 +97,7 @@ type AnimationPhase =
       durationMs: number;
       step: CascadeStep;
       flips: FlipAnimEntry[];
+      burstEmitted: boolean;
     }
   | {
       type: 'gravity';
@@ -102,15 +113,17 @@ type AnimationPhase =
     };
 
 const CELL_SPACING = 1.0;
-const CAMERA_FOV_DEG = 32;
-const CAMERA_TILT_DEG = 10;
+const CAMERA_FOV_DEG = 31;
+const CAMERA_TILT_DEG = 9;
 const SWIPE_THRESHOLD_PX = 18;
 const SWAP_SLIDE_MS = 160;
 const INVALID_SWAP_MS = 200;
-const FLIP_DURATION_MS = 480;
-const FLIP_HOLD_NORM = 0.46;
-const GRAVITY_DURATION_MS = 230;
-const SETTLE_DURATION_MS = 180;
+const FLIP_DURATION_MS = 520;
+const FLIP_HOLD_NORM = 0.50;
+const GRAVITY_DURATION_MS = 240;
+const SETTLE_DURATION_MS = 185;
+const SPARKLE_POOL_SIZE = 120;
+const SPARKLES_PER_TILE = 10;
 
 function easeOutCubic(t: number): number {
   const u = 1 - Math.max(0, Math.min(1, t));
@@ -138,10 +151,12 @@ export class BoardScene3D {
 
   private readonly boardGroup: THREE.Group;
   private readonly tilesGroup: THREE.Group;
+  private readonly vfxGroup: THREE.Group;
   private readonly selectionRing: THREE.Mesh;
 
   private readonly pawGeometries: PawGeometries;
   private readonly pawMaterials: PawMaterialBank;
+  private readonly sparklePool: SparkleParticle[] = [];
   private readonly disposableGeometries: THREE.BufferGeometry[] = [];
   private readonly disposableMaterials: THREE.Material[] = [];
 
@@ -158,6 +173,7 @@ export class BoardScene3D {
   private rafId: number | null = null;
   private lastFrameTimeMs = 0;
   private totalTimeSec = 0;
+  private sparkleSeed = 1;
   private disposed = false;
 
   private resizeObserver: ResizeObserver | null = null;
@@ -193,7 +209,7 @@ export class BoardScene3D {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = 0.90;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 
     const canvas = this.renderer.domElement;
@@ -209,21 +225,28 @@ export class BoardScene3D {
     this.envTarget = this.pmremGenerator.fromScene(roomEnv, 0.04);
     roomEnv.dispose();
     this.scene.environment = this.envTarget.texture;
-    this.scene.environmentIntensity = 0.88;
+    this.scene.environmentIntensity = 0.28;
 
     this.setupLighting();
 
     this.boardGroup = new THREE.Group();
     this.tilesGroup = new THREE.Group();
+    this.vfxGroup = new THREE.Group();
     this.scene.add(this.boardGroup);
     this.boardGroup.add(this.tilesGroup);
+    this.boardGroup.add(this.vfxGroup);
+
+    this.pawGeometries = createPawGeometries();
+    this.pawMaterials = createPawMaterialBank(() => {
+      if (!this.disposed) {
+        this.renderFrame();
+      }
+    });
 
     this.buildBoardTray();
     this.selectionRing = this.buildSelectionRing();
     this.boardGroup.add(this.selectionRing);
-
-    this.pawGeometries = createPawGeometries();
-    this.pawMaterials = createPawMaterialBank();
+    this.initSparklePool();
 
     this.bindInputEvents(canvas);
     this.resize();
@@ -231,18 +254,18 @@ export class BoardScene3D {
   }
 
   private setupLighting(): void {
-    const hemi = new THREE.HemisphereLight('#fff8f2', '#47305e', 0.72);
+    const hemi = new THREE.HemisphereLight('#fff8f2', '#d1a396', 0.48);
     this.scene.add(hemi);
 
-    const keyLight = new THREE.DirectionalLight('#ffffff', 1.65);
-    keyLight.position.set(3.5, 5.2, 9.5);
+    const keyLight = new THREE.DirectionalLight('#fff6eb', 0.78);
+    keyLight.position.set(4.2, 5.5, 8.5);
     this.scene.add(keyLight);
 
-    const rimLight = new THREE.DirectionalLight('#ffd8f6', 0.95);
-    rimLight.position.set(-4.5, 3.8, -4.0);
+    const rimLight = new THREE.DirectionalLight('#d8eeff', 0.36);
+    rimLight.position.set(-4.5, 3.8, -3.5);
     this.scene.add(rimLight);
 
-    const warmFill = new THREE.DirectionalLight('#ffe4c4', 0.75);
+    const warmFill = new THREE.DirectionalLight('#ffdcc8', 0.24);
     warmFill.position.set(0.5, -4.5, 6.8);
     this.scene.add(warmFill);
   }
@@ -251,53 +274,74 @@ export class BoardScene3D {
     const boardW = this.cols * CELL_SPACING;
     const boardH = this.rows * CELL_SPACING;
 
-    // Outer rounded pastel-plum silicone tray
+    // Outer rounded pastel biscuit-cream tray frame
     const trayGeo = new RoundedBoxGeometry(boardW + 0.56, boardH + 0.56, 0.24, 4, 0.28);
     const trayMat = new THREE.MeshPhysicalMaterial({
-      color: new THREE.Color('#34224a'),
-      roughness: 0.42,
-      metalness: 0.04,
-      clearcoat: 0.55,
-      clearcoatRoughness: 0.22,
-      sheen: 0.4,
-      sheenColor: new THREE.Color('#8e5db5'),
+      color: new THREE.Color('#f4d6c6'),
+      roughness: 0.34,
+      metalness: 0.02,
+      clearcoat: 0.45,
+      clearcoatRoughness: 0.20,
+      sheen: 0.22,
+      sheenRoughness: 0.40,
+      sheenColor: new THREE.Color('#ffc4d4'),
+      envMapIntensity: 0.45,
     });
     const trayMesh = new THREE.Mesh(trayGeo, trayMat);
-    trayMesh.position.set(0, 0, -0.29);
+    trayMesh.position.set(0, 0, -0.30);
     this.boardGroup.add(trayMesh);
 
-    // Inner soft velvet-plum recess cushion
+    // Inner recessed warm cocoa-rose macaron bed so cream fur toes pop clearly
     const innerGeo = new RoundedBoxGeometry(boardW + 0.2, boardH + 0.2, 0.08, 3, 0.18);
-    const innerMat = new THREE.MeshStandardMaterial({
-      color: new THREE.Color('#27183b'),
-      roughness: 0.65,
-      metalness: 0.02,
+    const innerMat = new THREE.MeshPhysicalMaterial({
+      color: new THREE.Color('#c8998f'),
+      roughness: 0.62,
+      metalness: 0.01,
+      clearcoat: 0.10,
+      clearcoatRoughness: 0.38,
+      envMapIntensity: 0.30,
     });
     const innerMesh = new THREE.Mesh(innerGeo, innerMat);
-    innerMesh.position.set(0, 0, -0.19);
+    innerMesh.position.set(0, 0, -0.20);
     this.boardGroup.add(innerMesh);
 
-    // Subtle cell sockets for visual grid rhythm
-    const socketGeo = new RoundedBoxGeometry(0.86, 0.86, 0.03, 2, 0.15);
-    const socketMatEven = new THREE.MeshStandardMaterial({
-      color: new THREE.Color('#321f4a'),
-      roughness: 0.55,
-      metalness: 0.02,
+    // Alternating warm macaron cell sockets + grounded contact shadow discs
+    const socketGeo = new RoundedBoxGeometry(0.86, 0.86, 0.024, 2, 0.15);
+    const socketMatEven = new THREE.MeshPhysicalMaterial({
+      color: new THREE.Color('#e2bbb2'),
+      roughness: 0.56,
+      metalness: 0.01,
+      clearcoat: 0.10,
+      clearcoatRoughness: 0.34,
+      envMapIntensity: 0.28,
     });
-    const socketMatOdd = new THREE.MeshStandardMaterial({
-      color: new THREE.Color('#3b2556'),
-      roughness: 0.55,
-      metalness: 0.02,
+    const socketMatOdd = new THREE.MeshPhysicalMaterial({
+      color: new THREE.Color('#d3a69c'),
+      roughness: 0.56,
+      metalness: 0.01,
+      clearcoat: 0.10,
+      clearcoatRoughness: 0.34,
+      envMapIntensity: 0.28,
     });
 
     for (let r = 0; r < this.rows; r++) {
       for (let c = 0; c < this.cols; c++) {
+        const cx = this.colToX(c);
+        const cy = this.rowToY(r);
+
         const socket = new THREE.Mesh(
           socketGeo,
           (r + c) % 2 === 0 ? socketMatEven : socketMatOdd,
         );
-        socket.position.set(this.colToX(c), this.rowToY(r), -0.155);
+        socket.position.set(cx, cy, -0.162);
         this.boardGroup.add(socket);
+
+        const shadowDisc = new THREE.Mesh(
+          this.pawGeometries.shadowDisc,
+          this.pawMaterials.shadowMaterial,
+        );
+        shadowDisc.position.set(cx, cy - 0.02, -0.145);
+        this.boardGroup.add(shadowDisc);
       }
     }
 
@@ -306,20 +350,121 @@ export class BoardScene3D {
   }
 
   private buildSelectionRing(): THREE.Mesh {
-    const ringGeo = new THREE.RingGeometry(0.41, 0.48, 36);
+    const ringGeo = new THREE.RingGeometry(0.41, 0.485, 40);
     const ringMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color('#fff0a6'),
+      color: new THREE.Color('#ff9f1c'),
       transparent: true,
-      opacity: 0.92,
+      opacity: 0.94,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
     const ring = new THREE.Mesh(ringGeo, ringMat);
     ring.visible = false;
-    ring.position.z = -0.11;
-    this.disposableGeometries.push(ringGeo);
-    this.disposableMaterials.push(ringMat);
+    ring.position.z = -0.136;
+
+    const haloGeo = new THREE.RingGeometry(0.47, 0.535, 40);
+    const haloMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color('#ffbe0b'),
+      transparent: true,
+      opacity: 0.42,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const halo = new THREE.Mesh(haloGeo, haloMat);
+    halo.position.z = -0.002;
+    ring.add(halo);
+
+    this.disposableGeometries.push(ringGeo, haloGeo);
+    this.disposableMaterials.push(ringMat, haloMat);
     return ring;
+  }
+
+  private initSparklePool(): void {
+    const fallbackMat = this.pawMaterials.sets.sun.sparkleMat;
+    for (let i = 0; i < SPARKLE_POOL_SIZE; i++) {
+      const mesh = new THREE.Mesh(this.pawGeometries.sparkles, fallbackMat);
+      mesh.visible = false;
+      this.vfxGroup.add(mesh);
+      this.sparklePool.push({
+        mesh,
+        active: false,
+        elapsedMs: 0,
+        lifeMs: 360,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+        spinX: 0,
+        spinZ: 0,
+        maxScale: 1,
+      });
+    }
+  }
+
+  private nextSparkleRand(): number {
+    this.sparkleSeed = (this.sparkleSeed * 1664525 + 1013904223) >>> 0;
+    return this.sparkleSeed / 4294967296;
+  }
+
+  private emitSparkleBurst(x: number, y: number, z: number, kind: TileKind): void {
+    const sparkleMat = this.pawMaterials.sets[kind].sparkleMat;
+    let spawned = 0;
+
+    for (let i = 0; i < this.sparklePool.length && spawned < SPARKLES_PER_TILE; i++) {
+      const p = this.sparklePool[i];
+      if (p.active) continue;
+
+      const baseAngle = (spawned / SPARKLES_PER_TILE) * Math.PI * 2;
+      const angle = baseAngle + (this.nextSparkleRand() - 0.5) * 0.45;
+      const speed = 1.45 + this.nextSparkleRand() * 1.15;
+
+      p.active = true;
+      p.elapsedMs = 0;
+      p.lifeMs = 300 + this.nextSparkleRand() * 120;
+      p.vx = Math.cos(angle) * speed;
+      p.vy = Math.sin(angle) * speed;
+      p.vz = 0.8 + this.nextSparkleRand() * 0.9;
+      p.spinX = (this.nextSparkleRand() - 0.5) * 10;
+      p.spinZ = (this.nextSparkleRand() - 0.5) * 12;
+      p.maxScale = 0.85 + this.nextSparkleRand() * 0.5;
+
+      p.mesh.material = sparkleMat;
+      p.mesh.position.set(x + Math.cos(angle) * 0.14, y + Math.sin(angle) * 0.14, z);
+      p.mesh.rotation.set(0, 0, angle);
+      p.mesh.scale.set(0.25, 0.25, 0.25);
+      p.mesh.visible = true;
+      spawned++;
+    }
+  }
+
+  private updateSparkles(dtMs: number): void {
+    const dtSec = dtMs * 0.001;
+    for (const p of this.sparklePool) {
+      if (!p.active) continue;
+      p.elapsedMs += dtMs;
+      const t = p.elapsedMs / p.lifeMs;
+      if (t >= 1) {
+        p.active = false;
+        p.mesh.visible = false;
+        continue;
+      }
+
+      p.vz -= 2.8 * dtSec;
+      p.vx *= 1 - 1.6 * dtSec;
+      p.vy *= 1 - 1.6 * dtSec;
+
+      p.mesh.position.x += p.vx * dtSec;
+      p.mesh.position.y += p.vy * dtSec;
+      p.mesh.position.z += p.vz * dtSec;
+      p.mesh.rotation.x += p.spinX * dtSec;
+      p.mesh.rotation.z += p.spinZ * dtSec;
+
+      const scaleEnvelope =
+        t < 0.25
+          ? THREE.MathUtils.lerp(0.25, p.maxScale, t / 0.25)
+          : p.maxScale * (1 - easeInQuad((t - 0.25) / 0.75));
+      const s = Math.max(0.01, scaleEnvelope);
+      p.mesh.scale.set(s, s, s);
+    }
   }
 
   private colToX(col: number): number {
@@ -340,23 +485,12 @@ export class BoardScene3D {
   }
 
   private createTileInstance(tile: Tile, row: number, col: number): TileInstance {
-    const matSet = this.pawMaterials[tile.kind];
+    const matSet = this.pawMaterials.sets[tile.kind];
     const group = new THREE.Group();
     group.position.set(this.colToX(col), this.rowToY(row), 0);
 
-    const cushionMesh = new THREE.Mesh(this.pawGeometries.cushion, matSet.cushion);
-    const padsMesh = new THREE.Mesh(this.pawGeometries.jellyPads, matSet.jellyPads);
-    const coatMesh = new THREE.Mesh(this.pawGeometries.coatPlate, matSet.coatPlate);
-
-    group.add(cushionMesh);
-    group.add(padsMesh);
-    group.add(coatMesh);
-
-    let sparklesMesh: THREE.Mesh | null = null;
-    if (matSet.sparkles) {
-      sparklesMesh = new THREE.Mesh(this.pawGeometries.sparkles, matSet.sparkles);
-      group.add(sparklesMesh);
-    }
+    const pawMesh = new THREE.Mesh(this.pawGeometries.paws[tile.kind], matSet.materials);
+    group.add(pawMesh);
 
     const instance: TileInstance = {
       id: tile.id,
@@ -364,14 +498,10 @@ export class BoardScene3D {
       row,
       col,
       group,
-      cushionMesh,
-      padsMesh,
-      coatMesh,
-      sparklesMesh,
+      pawMesh,
     };
 
-    cushionMesh.userData.cellTile = instance;
-    padsMesh.userData.cellTile = instance;
+    pawMesh.userData.cellTile = instance;
 
     this.tilesGroup.add(group);
     return instance;
@@ -393,6 +523,10 @@ export class BoardScene3D {
 
   private get isAnimating(): boolean {
     return this.phase.type !== 'idle';
+  }
+
+  public areTexturesReady(): boolean {
+    return this.pawMaterials.textures.isReady();
   }
 
   public syncGrid(grid: BoardGrid, cascadeSteps?: CascadeStep[]): void {
@@ -512,7 +646,7 @@ export class BoardScene3D {
         toX: this.colToX(toCol),
         toY: this.rowToY(toRow),
         toZ: 0,
-        hopZ: 0.14,
+        hopZ: 0.16,
       });
       entry.tile.row = toRow;
       entry.tile.col = toCol;
@@ -528,7 +662,7 @@ export class BoardScene3D {
           toX: this.colToX(fromCol),
           toY: this.rowToY(fromRow),
           toZ: 0,
-          hopZ: -0.04,
+          hopZ: -0.05,
         });
         partner.row = fromRow;
         partner.col = fromCol;
@@ -578,6 +712,7 @@ export class BoardScene3D {
       durationMs: FLIP_DURATION_MS,
       step: nextStep,
       flips,
+      burstEmitted: false,
     };
   }
 
@@ -774,7 +909,7 @@ export class BoardScene3D {
     this.selectionRing.position.set(
       this.colToX(this.selectedCoord.col),
       this.rowToY(this.selectedCoord.row),
-      -0.11,
+      -0.136,
     );
     this.selectionRing.visible = true;
   }
@@ -844,7 +979,7 @@ export class BoardScene3D {
       if (px < minX) minX = px;
       if (py < minY) minY = py;
       if (px > maxX) maxX = px;
-      if (py > maxY) maxY = py;
+      if (py > maxY) maxY = px;
     }
 
     return {
@@ -885,7 +1020,7 @@ export class BoardScene3D {
     this.camera.aspect = aspect;
     this.camera.updateProjectionMatrix();
 
-    // Frame the full board tray comfortably with ~10° tilt from top-down
+    // Frame the full pastel tray comfortably with ~9° tilt from top-down
     const boardSpan = Math.max(this.cols, this.rows) * CELL_SPACING + 0.92;
     const halfSpan = boardSpan * 0.5;
     const vFovHalfRad = THREE.MathUtils.degToRad(CAMERA_FOV_DEG * 0.5);
@@ -893,7 +1028,7 @@ export class BoardScene3D {
 
     const distV = halfSpan / Math.tan(vFovHalfRad);
     const distH = halfSpan / Math.tan(hFovHalfRad);
-    const dist = Math.max(distV, distH) * 1.04;
+    const dist = Math.max(distV, distH) * 1.06;
 
     const tiltRad = THREE.MathUtils.degToRad(CAMERA_TILT_DEG);
     this.camera.position.set(0, -dist * Math.sin(tiltRad), dist * Math.cos(tiltRad));
@@ -929,7 +1064,7 @@ export class BoardScene3D {
 
     const targets: THREE.Object3D[] = [];
     for (const tile of this.tilesById.values()) {
-      targets.push(tile.cushionMesh, tile.padsMesh);
+      targets.push(tile.pawMesh);
     }
 
     const hits = this.raycaster.intersectObjects(targets, false);
@@ -1051,6 +1186,7 @@ export class BoardScene3D {
       this.totalTimeSec += dtMs * 0.001;
 
       this.updateAnimations(dtMs);
+      this.updateSparkles(dtMs);
       this.updateIdleEffects();
       this.renderFrame();
 
@@ -1062,15 +1198,15 @@ export class BoardScene3D {
   private updateIdleEffects(): void {
     if (!this.isAnimating && this.selectedCoord && this.isValidCell(this.selectedCoord)) {
       this.selectionRing.visible = true;
-      const pulse = 1.0 + Math.sin(this.totalTimeSec * 6.5) * 0.06;
+      const pulse = 1.0 + Math.sin(this.totalTimeSec * 6.5) * 0.055;
       this.selectionRing.scale.set(pulse, pulse, 1);
 
       const selectedTile = this.findTileAtCell(this.selectedCoord.row, this.selectedCoord.col);
       for (const tile of this.tilesById.values()) {
         if (tile === selectedTile) {
-          const s = 1.07 + Math.sin(this.totalTimeSec * 6.5) * 0.035;
+          const s = 1.08 + Math.sin(this.totalTimeSec * 6.5) * 0.03;
           tile.group.scale.set(s, s, s);
-          tile.group.position.z = 0.08;
+          tile.group.position.z = 0.14;
         } else {
           tile.group.scale.set(1, 1, 1);
           tile.group.position.z = 0;
@@ -1093,16 +1229,15 @@ export class BoardScene3D {
     if (this.phase.type === 'invalid_swap') {
       this.phase.elapsedMs += dtMs;
       const t = Math.min(1, this.phase.elapsedMs / this.phase.durationMs);
-      // Out and spring back along line between posA and posB
       const excursion = Math.sin(t * Math.PI) * 0.56;
 
       if (this.phase.tileA) {
         this.phase.tileA.group.position.lerpVectors(this.phase.posA, this.phase.posB, excursion);
-        this.phase.tileA.group.position.z = Math.sin(t * Math.PI) * 0.14;
+        this.phase.tileA.group.position.z = Math.sin(t * Math.PI) * 0.16;
       }
       if (this.phase.tileB) {
         this.phase.tileB.group.position.lerpVectors(this.phase.posB, this.phase.posA, excursion);
-        this.phase.tileB.group.position.z = -Math.sin(t * Math.PI) * 0.04;
+        this.phase.tileB.group.position.z = -Math.sin(t * Math.PI) * 0.05;
       }
 
       if (t >= 1) {
@@ -1152,40 +1287,71 @@ export class BoardScene3D {
       let rotY = 0;
       let rotX = 0;
       let zLift = 0;
-      let scale = 1;
+      let sx = 1;
+      let sy = 1;
+      let sz = 1;
 
-      if (t <= 0.42) {
-        const u = easeOutCubic(t / 0.42);
+      if (t <= 0.08) {
+        // Anticipation squash before spring flip
+        const u = t / 0.08;
+        const squash = Math.sin(u * Math.PI);
+        sx = 1 + squash * 0.10;
+        sy = 1 - squash * 0.10;
+        sz = 1 + squash * 0.05;
+      } else if (t <= 0.42) {
+        const u = easeOutCubic((t - 0.08) / 0.34);
         rotY = u * Math.PI;
-        rotX = u * 0.14;
-        zLift = Math.sin(u * Math.PI * 0.5) * 0.54;
-        scale = 1 + 0.16 * u;
-      } else if (t <= 0.54) {
-        // Brief clear plateau right at rotation.y = Math.PI
+        rotX = u * 0.16;
+        zLift = Math.sin(u * Math.PI * 0.5) * 0.64;
+        const s = 1 + 0.18 * u;
+        sx = s;
+        sy = s;
+        sz = s;
+      } else if (t <= 0.60) {
+        // Mid-flip plateau held cleanly at rotation.y = Math.PI
         rotY = Math.PI;
-        rotX = 0.14;
-        zLift = 0.54;
-        scale = 1.16;
+        rotX = 0.16;
+        zLift = 0.64;
+        sx = 1.18;
+        sy = 1.18;
+        sz = 1.18;
       } else if (t <= 0.74) {
-        const p = (t - 0.54) / 0.2;
+        const p = (t - 0.60) / 0.14;
         rotY = Math.PI + p * 0.04;
-        rotX = 0.14;
-        zLift = 0.54;
-        scale = 1.16;
+        rotX = 0.16;
+        zLift = 0.64;
+        sx = 1.18;
+        sy = 1.18;
+        sz = 1.18;
       } else {
         const p = (t - 0.74) / 0.26;
         const ep = easeInQuad(p);
-        rotY = THREE.MathUtils.lerp(Math.PI + 0.04, Math.PI * 1.15, ep);
-        rotX = 0.14 * (1 - p);
-        zLift = 0.54 * (1 - p * 0.65);
-        scale = Math.max(0.04, 1.16 * (1 - 0.94 * ep));
+        rotY = THREE.MathUtils.lerp(Math.PI + 0.04, Math.PI * 1.14, ep);
+        rotX = 0.16 * (1 - p);
+        zLift = 0.64 * (1 - p * 0.6);
+        const s = Math.max(0.04, 1.18 * (1 - 0.94 * ep));
+        sx = s;
+        sy = s;
+        sz = s;
       }
 
       for (const flip of this.phase.flips) {
         flip.angleRad = rotY;
         flip.tile.group.rotation.set(rotX, rotY, 0);
         flip.tile.group.position.z = zLift;
-        flip.tile.group.scale.set(scale, scale, scale);
+        flip.tile.group.scale.set(sx, sy, sz);
+      }
+
+      if (!this.phase.burstEmitted && !this.flipHold && t >= 0.62) {
+        this.phase.burstEmitted = true;
+        for (const flip of this.phase.flips) {
+          this.emitSparkleBurst(
+            flip.tile.group.position.x,
+            flip.tile.group.position.y,
+            zLift + 0.05,
+            flip.kind,
+          );
+        }
       }
 
       if (!this.flipHold && t >= 1) {
@@ -1202,17 +1368,17 @@ export class BoardScene3D {
       this.phase.elapsedMs += dtMs;
       const t = Math.min(1, this.phase.elapsedMs / this.phase.durationMs);
 
-      const dropT = Math.min(1, t / 0.76);
+      const dropT = Math.min(1, t / 0.74);
       const dropEase = easeInQuad(dropT);
 
       let sx = 1;
       let sy = 1;
       let sz = 1;
-      if (t > 0.76) {
-        const landP = (t - 0.76) / 0.24;
+      if (t > 0.74) {
+        const landP = (t - 0.74) / 0.26;
         const squash = Math.sin(landP * Math.PI);
-        sx = 1 + squash * 0.11;
-        sy = 1 - squash * 0.11;
+        sx = 1 + squash * 0.12;
+        sy = 1 - squash * 0.12;
         sz = 1 + squash * 0.06;
       }
 
@@ -1290,6 +1456,13 @@ export class BoardScene3D {
       this.tilesGroup.remove(tile.group);
     }
     this.tilesById.clear();
+
+    for (const p of this.sparklePool) {
+      p.active = false;
+      p.mesh.visible = false;
+      this.vfxGroup.remove(p.mesh);
+    }
+    this.sparklePool.length = 0;
 
     for (const geo of this.disposableGeometries) {
       geo.dispose();

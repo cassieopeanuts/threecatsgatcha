@@ -1,3 +1,4 @@
+import { getCatAssets } from '../assets/catAssets.ts';
 import { GAME_CONFIG } from '../config.ts';
 import type {
   CatDefinition,
@@ -102,6 +103,7 @@ export function renderCollectionView(
 
   const cardsHtml = sortedCats
     .map((cat) => {
+      const assets = getCatAssets(cat);
       const owned = state.collection[cat.id];
       const isOwned = Boolean(owned);
       const isEquipped = state.equippedCatIds.includes(cat.id);
@@ -190,12 +192,26 @@ export function renderCollectionView(
 
       return `
         <article
-          class="panel-card cat-card ${isOwned ? 'is-owned' : 'is-locked'} ${isEquipped ? 'is-equipped' : ''}"
+          class="panel-card cat-card cat-card--${cat.rarity} cat-card--el-${cat.element} cat-card--${cat.id} ${isOwned ? 'is-owned' : 'is-locked'} ${isEquipped ? 'is-equipped' : ''}"
           data-testid="cat-card-${cat.id}"
         >
           <div class="cat-card-head">
-            <div class="cat-avatar ${isOwned ? '' : 'is-silhouette'} cat-avatar--${cat.element}" aria-hidden="true">
-              <span class="cat-avatar-paw">🐾</span>
+            <div class="cat-portrait-frame cat-portrait-frame--${cat.element} cat-portrait-frame--${cat.rarity} ${isOwned ? '' : 'is-frosted'}">
+              <img
+                class="cat-portrait-img"
+                src="${assets.characterUrl}"
+                alt="${escapeHtml(t(locale, cat.nameKey))}"
+                width="82"
+                height="104"
+              />
+              <img
+                class="cat-corner-paw"
+                src="${assets.pawFrontUrl}"
+                alt=""
+                width="26"
+                height="26"
+              />
+              ${isOwned ? '' : '<span class="cat-lock-badge" aria-hidden="true">🔒</span>'}
             </div>
             <div class="cat-head-info">
               <div class="cat-title-row">
@@ -208,16 +224,15 @@ export function renderCollectionView(
                 }
               </div>
               <div class="cat-rarity-row">
-                <span>${escapeHtml(t(locale, RARITY_KEYS[cat.rarity]))}</span>
+                <span class="rarity-label rarity-label--${cat.rarity}">${escapeHtml(t(locale, RARITY_KEYS[cat.rarity]))}</span>
                 <span>&middot;</span>
-                <span class="paw-dot paw-dot--${cat.element}" aria-hidden="true"></span>
+                <img class="mini-paw-img" src="${assets.pawFrontUrl}" alt="" width="15" height="15" />
                 <span>${escapeHtml(t(locale, TILE_NAME_KEYS[cat.element]))}</span>
               </div>
               <div class="cat-breed-coat">${escapeHtml(breedCoatText)}</div>
+              <p class="cat-tagline">${escapeHtml(t(locale, cat.taglineKey))}</p>
             </div>
           </div>
-
-          <p class="cat-tagline">${escapeHtml(t(locale, cat.taglineKey))}</p>
 
           <div class="cat-ability-box">
             <div class="cat-ability-title">

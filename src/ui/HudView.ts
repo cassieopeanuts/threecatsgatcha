@@ -1,3 +1,4 @@
+import { getCatAssets, PAW_ASSET_URLS } from '../assets/catAssets.ts';
 import { GAME_CONFIG } from '../config.ts';
 import {
   getLevelById,
@@ -66,7 +67,7 @@ export function renderTopHeader(
 
   container.innerHTML = `
     <div class="header-brand">
-      <span class="brand-paw" aria-hidden="true">🐾</span>
+      <img class="brand-paw-img" src="${PAW_ASSET_URLS.sun.front}" alt="" width="22" height="22" />
       <span class="brand-title">${escapeHtml(t(locale, 'app.title'))}</span>
     </div>
     <div class="header-controls">
@@ -82,7 +83,7 @@ export function renderTopHeader(
         data-testid="header-spins"
         title="${escapeHtml(t(locale, 'hud.spins'))}"
       >
-        <span aria-hidden="true">🎟</span>
+        <span class="ticket-glyph" aria-hidden="true">★</span>
         <span class="spins-count">${state.spins}</span>
       </button>
       <button
@@ -134,9 +135,10 @@ export function renderPlayHud(
           target: progress.target,
           kind: kindLabel,
         });
+        const pawUrl = getCatAssets(obj.kind).pawFrontUrl;
         return `
-          <div class="objective-pill ${met ? 'is-met' : ''}" data-objective-kind="${obj.kind}">
-            <span class="paw-dot paw-dot--${obj.kind}" aria-hidden="true"></span>
+          <div class="objective-pill objective-pill--${obj.kind} ${met ? 'is-met' : ''}" data-objective-kind="${obj.kind}">
+            <img class="objective-paw-img" src="${pawUrl}" alt="" width="20" height="20" />
             <span class="objective-text">${escapeHtml(text)}</span>
           </div>
         `;
@@ -147,7 +149,7 @@ export function renderPlayHud(
         target: progress.target,
       });
       return `
-        <div class="objective-pill ${met ? 'is-met' : ''}" data-objective-kind="score">
+        <div class="objective-pill objective-pill--score ${met ? 'is-met' : ''}" data-objective-kind="score">
           <span class="score-star" aria-hidden="true">★</span>
           <span class="objective-text">${escapeHtml(text)}</span>
         </div>
@@ -193,7 +195,7 @@ export function renderPlayHud(
         </button>
       </div>
     </div>
-    <div class="hud-objectives-row" data-testid="hud-objectives">
+    <div class="hud-objectives-row ${levelDef.objectives.length >= 4 ? 'is-compact' : ''}" data-testid="hud-objectives">
       ${objectivesHtml}
     </div>
   `;
@@ -228,12 +230,14 @@ export function renderAbilityDock(
           class="ability-slot ability-slot--empty"
           data-testid="ability-slot-empty-${i}"
         >
-          <span class="ability-empty-label">+ ${escapeHtml(t(locale, 'hud.emptySlot'))}</span>
+          <span class="ability-empty-plus" aria-hidden="true">+</span>
+          <span class="ability-empty-label">${escapeHtml(t(locale, 'hud.emptySlot'))}</span>
         </button>
       `);
       continue;
     }
 
+    const assets = getCatAssets(cat);
     const cost = cat.ability.active.chargeCost;
     const current = Math.min(cost, state.abilityCharges[cat.id] ?? 0);
     const isFull = current >= cost;
@@ -250,17 +254,21 @@ export function renderAbilityDock(
         data-testid="ability-btn-${cat.id}"
         ${canActivate ? '' : 'disabled'}
       >
-        <div class="ability-slot-head">
-          <span class="cat-badge rarity-${cat.rarity}">${escapeHtml(cat.symbol)}</span>
-          <span class="ability-cat-name">${escapeHtml(t(locale, cat.nameKey))}</span>
-          <span class="paw-dot paw-dot--${cat.element}" aria-hidden="true"></span>
+        <div class="ability-portrait-frame ability-portrait--${cat.element}">
+          <img class="ability-portrait-img" src="${assets.characterUrl}" alt="${escapeHtml(t(locale, cat.nameKey))}" width="40" height="40" />
         </div>
-        <div class="ability-skill-name">${escapeHtml(t(locale, cat.ability.nameKey))}</div>
-        <div class="ability-charge-row">
-          <div class="ability-charge-track">
-            <div class="ability-charge-fill paw-fill--${cat.element}" style="width: ${pct}%"></div>
+        <div class="ability-slot-body">
+          <div class="ability-slot-head">
+            <span class="cat-badge rarity-${cat.rarity}">${escapeHtml(cat.symbol)}</span>
+            <span class="ability-cat-name">${escapeHtml(t(locale, cat.nameKey))}</span>
           </div>
-          <span class="ability-charge-text">${escapeHtml(chargeText)}</span>
+          <div class="ability-skill-name">${escapeHtml(t(locale, cat.ability.nameKey))}</div>
+          <div class="ability-charge-row">
+            <div class="ability-charge-track">
+              <div class="ability-charge-fill paw-fill--${cat.element}" style="width: ${pct}%"></div>
+            </div>
+            <span class="ability-charge-text">${escapeHtml(chargeText)}</span>
+          </div>
         </div>
       </button>
     `);

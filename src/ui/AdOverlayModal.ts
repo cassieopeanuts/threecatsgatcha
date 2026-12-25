@@ -2,6 +2,7 @@ import type {
   SimulatedAdPresentationContext,
   SimulatedAdPresenter,
 } from '../ads/simulatedYandexAdapter.ts';
+import { CHAR_ASSET_URLS, PAW_ASSET_URLS } from '../assets/catAssets.ts';
 import { t, type Locale } from '../i18n/index.ts';
 
 function escapeHtml(value: string): string {
@@ -19,10 +20,13 @@ export function createAdOverlayPresenter(
 ): SimulatedAdPresenter {
   return (context: SimulatedAdPresentationContext) => {
     const locale = getLocale();
-    const titleText =
-      context.placement === 'extra_moves'
-        ? t(locale, 'ad.titleMoves', { moves: context.rewardAmount })
-        : t(locale, 'ad.titleSpin', { count: context.rewardAmount });
+    const isMoves = context.placement === 'extra_moves';
+    const titleText = isMoves
+      ? t(locale, 'ad.titleMoves', { moves: context.rewardAmount })
+      : t(locale, 'ad.titleSpin', { count: context.rewardAmount });
+
+    const companionCharUrl = isMoves ? CHAR_ASSET_URLS.sky : CHAR_ASSET_URLS.sun;
+    const companionPawUrl = isMoves ? PAW_ASSET_URLS.sky.front : PAW_ASSET_URLS.sun.front;
 
     const totalMs = Math.max(0, context.durationMs);
     const startTime = performance.now();
@@ -37,12 +41,18 @@ export function createAdOverlayPresenter(
     overlay.innerHTML = `
       <div class="modal-card ad-modal-card">
         <div class="ad-top-bar">
-          <span class="ad-provider-pill">${escapeHtml(t(locale, 'ad.provider'))}</span>
+          <span class="ad-provider-pill">
+            <span class="ad-provider-dot" aria-hidden="true">Y</span>
+            <span>${escapeHtml(t(locale, 'ad.provider'))}</span>
+          </span>
         </div>
 
         <div class="ad-stage">
           <div class="ad-video-sim">
-            <div class="ad-paw-pulse" aria-hidden="true">🐾</div>
+            <div class="ad-companion-stage">
+              <img class="ad-companion-char" src="${companionCharUrl}" alt="" />
+              <img class="ad-companion-paw" src="${companionPawUrl}" alt="" width="34" height="34" />
+            </div>
             <div class="ad-title">${escapeHtml(titleText)}</div>
           </div>
           <div class="ad-progress-track">

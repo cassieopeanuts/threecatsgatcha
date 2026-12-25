@@ -1,170 +1,154 @@
 import * as THREE from 'three';
 import type { TileKind } from '../core/types.ts';
-import { createPawCoatTexture } from './pawTextures.ts';
+import { createPawTextureBank, disposePawTextureBank, type PawTextureBank } from './pawTextures.ts';
 
 export interface PawVisualSpec {
   kind: TileKind;
-  cushionColor: string;
+  rimColor: string;
   sheenColor: string;
-  padColor: string;
-  padEmissive: string;
-  padEmissiveIntensity: number;
-  hasSparkles: boolean;
   sparkleColor: string;
-  cushionRoughness: number;
-  padRoughness: number;
 }
 
 export const PAW_VISUAL_SPECS: Record<TileKind, PawVisualSpec> = {
   sun: {
     kind: 'sun',
-    cushionColor: '#fff6e3',
-    sheenColor: '#fff9eb',
-    padColor: '#ffc61a',
-    padEmissive: '#3b2400',
-    padEmissiveIntensity: 0.1,
-    hasSparkles: false,
-    sparkleColor: '#fff3b0',
-    cushionRoughness: 0.2,
-    padRoughness: 0.12,
+    rimColor: '#f5b82e',
+    sheenColor: '#fff0c7',
+    sparkleColor: '#ffd86b',
   },
   mint: {
     kind: 'mint',
-    cushionColor: '#dff9ee',
-    sheenColor: '#ebfff6',
-    padColor: '#1ad193',
-    padEmissive: '#042e20',
-    padEmissiveIntensity: 0.1,
-    hasSparkles: true,
-    sparkleColor: '#b9ffea',
-    cushionRoughness: 0.18,
-    padRoughness: 0.12,
+    rimColor: '#1cb88a',
+    sheenColor: '#d9fff1',
+    sparkleColor: '#66f0c2',
   },
   berry: {
     kind: 'berry',
-    cushionColor: '#251a27',
-    sheenColor: '#7a345f',
-    padColor: '#ff5792',
-    padEmissive: '#3f071d',
-    padEmissiveIntensity: 0.14,
-    hasSparkles: true,
-    sparkleColor: '#ffd1e3',
-    cushionRoughness: 0.16,
-    padRoughness: 0.12,
+    rimColor: '#e6456b',
+    sheenColor: '#ffd9e4',
+    sparkleColor: '#ff8aa8',
   },
   sky: {
     kind: 'sky',
-    cushionColor: '#eff8ff',
-    sheenColor: '#dff2ff',
-    padColor: '#26b6ff',
-    padEmissive: '#05283f',
-    padEmissiveIntensity: 0.11,
-    hasSparkles: true,
-    sparkleColor: '#e2f7ff',
-    cushionRoughness: 0.18,
-    padRoughness: 0.12,
+    rimColor: '#2d7be8',
+    sheenColor: '#dceeff',
+    sparkleColor: '#7bc4ff',
   },
   plum: {
     kind: 'plum',
-    cushionColor: '#2b1742',
-    sheenColor: '#9b5de5',
-    padColor: '#b454ff',
-    padEmissive: '#29094a',
-    padEmissiveIntensity: 0.16,
-    hasSparkles: true,
-    sparkleColor: '#f7c6ff',
-    cushionRoughness: 0.15,
-    padRoughness: 0.11,
+    rimColor: '#8a44e8',
+    sheenColor: '#edd9ff',
+    sparkleColor: '#d29bff',
   },
 };
 
 export interface PawMaterialSet {
-  cushion: THREE.MeshPhysicalMaterial;
-  jellyPads: THREE.MeshPhysicalMaterial;
-  coatPlate: THREE.MeshPhysicalMaterial;
-  coatTexture: THREE.CanvasTexture;
-  sparkles: THREE.MeshStandardMaterial | null;
+  frontMat: THREE.MeshPhysicalMaterial;
+  backMat: THREE.MeshPhysicalMaterial;
+  rimMat: THREE.MeshPhysicalMaterial;
+  materials: [
+    THREE.MeshPhysicalMaterial,
+    THREE.MeshPhysicalMaterial,
+    THREE.MeshPhysicalMaterial,
+  ];
+  sparkleMat: THREE.MeshStandardMaterial;
 }
 
-export type PawMaterialBank = Record<TileKind, PawMaterialSet>;
+export type PawMaterialBank = {
+  sets: Record<TileKind, PawMaterialSet>;
+  textures: PawTextureBank;
+  shadowMaterial: THREE.MeshBasicMaterial;
+};
 
 const TILE_KINDS: readonly TileKind[] = ['sun', 'mint', 'berry', 'sky', 'plum'];
 
-export function createPawMaterialBank(): PawMaterialBank {
-  const bank = {} as PawMaterialBank;
+export function createPawMaterialBank(onTextureReady?: () => void): PawMaterialBank {
+  const textures = createPawTextureBank(onTextureReady);
+  const sets = {} as Record<TileKind, PawMaterialSet>;
 
   for (const kind of TILE_KINDS) {
     const spec = PAW_VISUAL_SPECS[kind];
 
-    const cushion = new THREE.MeshPhysicalMaterial({
-      color: new THREE.Color(spec.cushionColor),
-      roughness: spec.cushionRoughness,
+    const frontMat = new THREE.MeshPhysicalMaterial({
+      map: textures.front[kind],
+      color: new THREE.Color('#f6efe9'),
+      bumpMap: textures.bumpMap,
+      bumpScale: 0.016,
+      roughness: 0.38,
       metalness: 0.0,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.09,
-      sheen: 0.55,
-      sheenRoughness: 0.35,
+      clearcoat: 0.36,
+      clearcoatRoughness: 0.14,
+      sheen: 0.06,
+      sheenRoughness: 0.42,
+      sheenColor: new THREE.Color('#fff5f8'),
+      envMapIntensity: 0.32,
+    });
+
+    const backMat = new THREE.MeshPhysicalMaterial({
+      map: textures.back[kind],
+      color: new THREE.Color('#f2eae2'),
+      bumpMap: textures.bumpMap,
+      bumpScale: 0.018,
+      roughness: 0.60,
+      metalness: 0.0,
+      clearcoat: 0.08,
+      clearcoatRoughness: 0.34,
+      sheen: 0.14,
+      sheenRoughness: 0.50,
       sheenColor: new THREE.Color(spec.sheenColor),
-      envMapIntensity: 0.95,
+      envMapIntensity: 0.24,
     });
 
-    // SwiftShader-safe layered glossy jelly pads (no transmission > 0)
-    const jellyPads = new THREE.MeshPhysicalMaterial({
-      color: new THREE.Color(spec.padColor),
-      emissive: new THREE.Color(spec.padEmissive),
-      emissiveIntensity: spec.padEmissiveIntensity,
-      roughness: spec.padRoughness,
-      metalness: 0.0,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.06,
-      sheen: 0.35,
-      sheenRoughness: 0.25,
+    const rimMat = new THREE.MeshPhysicalMaterial({
+      color: new THREE.Color(spec.rimColor),
+      roughness: 0.24,
+      metalness: 0.04,
+      clearcoat: 0.85,
+      clearcoatRoughness: 0.12,
+      sheen: 0.15,
+      sheenRoughness: 0.30,
       sheenColor: new THREE.Color('#ffffff'),
-      transparent: true,
-      opacity: 0.86,
-      depthWrite: true,
-      envMapIntensity: 1.15,
+      envMapIntensity: 0.55,
     });
 
-    const coatTexture = createPawCoatTexture(kind);
-    const coatPlate = new THREE.MeshPhysicalMaterial({
-      map: coatTexture,
-      roughness: 0.42,
-      metalness: 0.02,
-      clearcoat: 0.35,
-      clearcoatRoughness: 0.22,
-      envMapIntensity: 0.7,
+    const sparkleMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(spec.sparkleColor),
+      emissive: new THREE.Color(spec.sparkleColor),
+      emissiveIntensity: 0.85,
+      roughness: 0.14,
+      metalness: 0.4,
     });
 
-    const sparkles = spec.hasSparkles
-      ? new THREE.MeshStandardMaterial({
-          color: new THREE.Color(spec.sparkleColor),
-          emissive: new THREE.Color(spec.sparkleColor),
-          emissiveIntensity: 0.55,
-          roughness: 0.14,
-          metalness: 0.85,
-        })
-      : null;
-
-    bank[kind] = {
-      cushion,
-      jellyPads,
-      coatPlate,
-      coatTexture,
-      sparkles,
+    sets[kind] = {
+      frontMat,
+      backMat,
+      rimMat,
+      materials: [frontMat, backMat, rimMat],
+      sparkleMat,
     };
   }
 
-  return bank;
+  const shadowMaterial = new THREE.MeshBasicMaterial({
+    map: textures.shadowTexture,
+    transparent: true,
+    depthWrite: false,
+  });
+
+  return {
+    sets,
+    textures,
+    shadowMaterial,
+  };
 }
 
 export function disposePawMaterialBank(bank: PawMaterialBank): void {
   for (const kind of TILE_KINDS) {
-    const set = bank[kind];
-    set.cushion.dispose();
-    set.jellyPads.dispose();
-    set.coatPlate.dispose();
-    set.coatTexture.dispose();
-    set.sparkles?.dispose();
+    const set = bank.sets[kind];
+    set.frontMat.dispose();
+    set.backMat.dispose();
+    set.rimMat.dispose();
+    set.sparkleMat.dispose();
   }
+  bank.shadowMaterial.dispose();
+  disposePawTextureBank(bank.textures);
 }
