@@ -1,0 +1,21 @@
+export {
+  BoardScene3D,
+  type BoardScene3DOptions,
+  type FlipStateSnapshot,
+  type TileScreenRect,
+  type WebGLMetrics,
+} from './BoardScene3D.ts';
+export {
+  createPawGeometries,
+  disposePawGeometries,
+  type PawGeometries,
+} from './pawGeometry.ts';
+export {
+  createPawMaterialBank,
+  disposePawMaterialBank,
+  PAW_VISUAL_SPECS,
+  type PawMaterialBank,
+  type PawMaterialSet,
+  type PawVisualSpec,
+} from './pawMaterials.ts';
+export { createPawCoatTexture } from './pawTextures.ts';

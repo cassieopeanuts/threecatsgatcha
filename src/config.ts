@@ -8,15 +8,19 @@ export const GAME_CONFIG = {
     tileKinds: ['sun', 'mint', 'berry', 'sky', 'plum'] as TileKind[],
   },
   rewards: {
-    coinsPerTile: 5,
+    scorePerTile: 50,
     comboMultiplierStep: 0.5,
-    startingCoins: 300,
   },
   gacha: {
-    singlePullCost: 100,
-    tenPullCost: 900,
+    spinsPerAd: 1,
+    extraMovesPerAd: 5,
+    singlePullCostSpins: 1,
+    tenPullCostSpins: 10,
     hardPitySR: 10,
     hardPitySSR: 50,
+    maxCatLevel: 5,
+    maxEquippedCats: 2,
+    upgradeShardBaseCost: 10, // cost = level * 10 shards
     duplicateShards: {
       common: 5,
       rare: 15,
@@ -24,5 +28,5 @@ export const GAME_CONFIG = {
       ssr: 100,
     } as Record<Rarity, number>,
   },
-  storageKey: 'threecatsgatcha.save.v1',
+  storageKey: 'threecatsgatcha.save.v2',
 } as const;

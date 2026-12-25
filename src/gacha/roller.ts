@@ -39,7 +39,6 @@ function getPoolByRarity(banner: BannerDefinition, rarity: Rarity): CatDefinitio
   }
   if (matches.length > 0) return matches;
 
-  // Fallback to entire banner pool if a rarity tier has no entries
   return banner.pool
     .map((id) => CAT_BY_ID.get(id))
     .filter((cat): cat is CatDefinition => cat !== undefined);
@@ -86,11 +85,44 @@ export function performPulls(
     const shardsGranted = isNew ? 0 : GAME_CONFIG.gacha.duplicateShards[cat.rarity];
 
     collection[cat.id] = existing
-      ? { id: cat.id, count: existing.count + 1, shards: existing.shards + shardsGranted }
-      : { id: cat.id, count: 1, shards: 0 };
+      ? {
+          ...existing,
+          count: existing.count + 1,
+          shards: existing.shards + shardsGranted,
+        }
+      : {
+          id: cat.id,
+          count: 1,
+          shards: 0,
+          level: 1,
+          unlockedVia: 'gacha',
+        };
 
     entries.push({ cat, isNew, shardsGranted, triggeredPity });
   }
 
   return { entries, pity, collection };
+}
+
+export function getUpgradeShardCost(currentLevel: number): number {
+  return currentLevel * GAME_CONFIG.gacha.upgradeShardBaseCost;
+}
+
+export function canUpgradeOwnedCat(owned: OwnedCat): boolean {
+  if (owned.level >= GAME_CONFIG.gacha.maxCatLevel) {
+    return false;
+  }
+  return owned.shards >= getUpgradeShardCost(owned.level);
+}
+
+export function upgradeOwnedCat(owned: OwnedCat): OwnedCat | null {
+  if (!canUpgradeOwnedCat(owned)) {
+    return null;
+  }
+  const cost = getUpgradeShardCost(owned.level);
+  return {
+    ...owned,
+    level: owned.level + 1,
+    shards: owned.shards - cost,
+  };
 }
