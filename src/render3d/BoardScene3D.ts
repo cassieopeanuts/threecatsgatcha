@@ -3,7 +3,12 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import type { BoardGrid, CascadeStep, CellCoord, Tile, TileKind } from '../core/types.ts';
 import { createPawGeometries, disposePawGeometries, type PawGeometries } from './pawGeometry.ts';
-import { createPawMaterialBank, disposePawMaterialBank, type PawMaterialBank } from './pawMaterials.ts';
+import {
+  createPawMaterialBank,
+  disposePawMaterialBank,
+  PAW_VISUAL_SPECS,
+  type PawMaterialBank,
+} from './pawMaterials.ts';
 
 export interface BoardScene3DOptions {
   container: HTMLElement;
@@ -74,6 +79,27 @@ interface SparkleParticle {
   maxScale: number;
 }
 
+interface ShockwaveRing {
+  mesh: THREE.Mesh;
+  material: THREE.MeshBasicMaterial;
+  active: boolean;
+  elapsedMs: number;
+  lifeMs: number;
+  startScale: number;
+  maxScale: number;
+}
+
+interface PopupSlot {
+  el: HTMLDivElement;
+  countEl: HTMLSpanElement;
+  comboEl: HTMLSpanElement;
+  active: boolean;
+  elapsedMs: number;
+  lifeMs: number;
+  startX: number;
+  startY: number;
+}
+
 type AnimationPhase =
   | { type: 'idle' }
   | {
@@ -97,7 +123,8 @@ type AnimationPhase =
       durationMs: number;
       step: CascadeStep;
       flips: FlipAnimEntry[];
-      burstEmitted: boolean;
+      wave1Emitted: boolean;
+      wave2Emitted: boolean;
     }
   | {
       type: 'gravity';
@@ -120,10 +147,14 @@ const SWAP_SLIDE_MS = 160;
 const INVALID_SWAP_MS = 200;
 const FLIP_DURATION_MS = 520;
 const FLIP_HOLD_NORM = 0.50;
-const GRAVITY_DURATION_MS = 240;
-const SETTLE_DURATION_MS = 185;
-const SPARKLE_POOL_SIZE = 120;
-const SPARKLES_PER_TILE = 10;
+const GRAVITY_DURATION_MS = 270;
+const SETTLE_DURATION_MS = 210;
+const SPARKLE_POOL_SIZE = 240;
+const SPARKLES_PER_TILE_WAVE1 = 10;
+const SPARKLES_PER_TILE_WAVE2 = 6;
+const SHOCKWAVE_POOL_SIZE = 48;
+const POPUP_POOL_SIZE = 12;
+const POPUP_DURATION_MS = 820;
 
 function easeOutCubic(t: number): number {
   const u = 1 - Math.max(0, Math.min(1, t));
@@ -153,22 +184,30 @@ export class BoardScene3D {
   private readonly tilesGroup: THREE.Group;
   private readonly vfxGroup: THREE.Group;
   private readonly selectionRing: THREE.Mesh;
+  private readonly selectionRingMat: THREE.MeshBasicMaterial;
+  private readonly trayGlowMat: THREE.MeshBasicMaterial;
+  private readonly trayGlowTexture: THREE.CanvasTexture;
+  private readonly popupOverlayEl: HTMLDivElement;
 
   private readonly pawGeometries: PawGeometries;
   private readonly pawMaterials: PawMaterialBank;
   private readonly sparklePool: SparkleParticle[] = [];
+  private readonly shockwavePool: ShockwaveRing[] = [];
+  private readonly popupPool: PopupSlot[] = [];
   private readonly disposableGeometries: THREE.BufferGeometry[] = [];
   private readonly disposableMaterials: THREE.Material[] = [];
 
   private readonly tilesById = new Map<number, TileInstance>();
   private readonly raycaster = new THREE.Raycaster();
   private readonly boardPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
+  private readonly scratchProjVec = new THREE.Vector3();
 
   private pendingSteps: CascadeStep[] = [];
   private pendingFinalGrid: BoardGrid | null = null;
   private phase: AnimationPhase = { type: 'idle' };
   private flipHold = false;
   private selectedCoord: CellCoord | null = null;
+  private hintPair: [CellCoord, CellCoord] | null = null;
 
   private rafId: number | null = null;
   private lastFrameTimeMs = 0;
@@ -209,7 +248,7 @@ export class BoardScene3D {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 0.90;
+    this.renderer.toneMappingExposure = 0.92;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 
     const canvas = this.renderer.domElement;
@@ -220,12 +259,21 @@ export class BoardScene3D {
     canvas.style.userSelect = 'none';
     this.container.appendChild(canvas);
 
+    this.popupOverlayEl = document.createElement('div');
+    this.popupOverlayEl.className = 'board-popup-overlay';
+    this.popupOverlayEl.style.position = 'absolute';
+    this.popupOverlayEl.style.inset = '0';
+    this.popupOverlayEl.style.pointerEvents = 'none';
+    this.popupOverlayEl.style.overflow = 'hidden';
+    this.popupOverlayEl.style.zIndex = '4';
+    this.container.appendChild(this.popupOverlayEl);
+
     this.pmremGenerator = new THREE.PMREMGenerator(this.renderer);
     const roomEnv = new RoomEnvironment();
     this.envTarget = this.pmremGenerator.fromScene(roomEnv, 0.04);
     roomEnv.dispose();
     this.scene.environment = this.envTarget.texture;
-    this.scene.environmentIntensity = 0.28;
+    this.scene.environmentIntensity = 0.32;
 
     this.setupLighting();
 
@@ -243,10 +291,18 @@ export class BoardScene3D {
       }
     });
 
-    this.buildBoardTray();
-    this.selectionRing = this.buildSelectionRing();
+    const trayResult = this.buildBoardTray();
+    this.trayGlowMat = trayResult.glowMat;
+    this.trayGlowTexture = trayResult.glowTexture;
+
+    const ringResult = this.buildSelectionRing();
+    this.selectionRing = ringResult.ring;
+    this.selectionRingMat = ringResult.ringMat;
     this.boardGroup.add(this.selectionRing);
+
     this.initSparklePool();
+    this.initShockwavePool();
+    this.initPopupPool();
 
     this.bindInputEvents(canvas);
     this.resize();
@@ -254,52 +310,105 @@ export class BoardScene3D {
   }
 
   private setupLighting(): void {
-    const hemi = new THREE.HemisphereLight('#fff8f2', '#d1a396', 0.48);
+    const hemi = new THREE.HemisphereLight('#fff9f2', '#d3a296', 0.50);
     this.scene.add(hemi);
 
-    const keyLight = new THREE.DirectionalLight('#fff6eb', 0.78);
+    const keyLight = new THREE.DirectionalLight('#fff4e0', 0.86);
     keyLight.position.set(4.2, 5.5, 8.5);
     this.scene.add(keyLight);
 
-    const rimLight = new THREE.DirectionalLight('#d8eeff', 0.36);
-    rimLight.position.set(-4.5, 3.8, -3.5);
+    const rimLight = new THREE.DirectionalLight('#d8eeff', 0.48);
+    rimLight.position.set(-4.8, 4.2, -3.4);
     this.scene.add(rimLight);
 
-    const warmFill = new THREE.DirectionalLight('#ffdcc8', 0.24);
-    warmFill.position.set(0.5, -4.5, 6.8);
+    const warmFill = new THREE.DirectionalLight('#ffd5b8', 0.28);
+    warmFill.position.set(0.6, -4.6, 6.8);
     this.scene.add(warmFill);
   }
 
-  private buildBoardTray(): void {
+  private createTrayGlowTexture(): THREE.CanvasTexture {
+    const size = 256;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      const half = size * 0.5;
+      const grad = ctx.createRadialGradient(half, half, size * 0.22, half, half, size * 0.5);
+      grad.addColorStop(0, 'rgba(255, 224, 188, 0.72)');
+      grad.addColorStop(0.55, 'rgba(255, 198, 214, 0.36)');
+      grad.addColorStop(1, 'rgba(255, 198, 214, 0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, size, size);
+    }
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.needsUpdate = true;
+    return tex;
+  }
+
+  private buildBoardTray(): {
+    glowMat: THREE.MeshBasicMaterial;
+    glowTexture: THREE.CanvasTexture;
+  } {
     const boardW = this.cols * CELL_SPACING;
     const boardH = this.rows * CELL_SPACING;
+
+    // Soft warm glow halo behind the board tray
+    const glowTexture = this.createTrayGlowTexture();
+    const glowPlaneGeo = new THREE.PlaneGeometry(boardW + 1.08, boardH + 1.08);
+    const glowMat = new THREE.MeshBasicMaterial({
+      map: glowTexture,
+      transparent: true,
+      opacity: 0.54,
+      depthWrite: false,
+    });
+    const glowMesh = new THREE.Mesh(glowPlaneGeo, glowMat);
+    glowMesh.position.set(0, 0, -0.425);
+    this.boardGroup.add(glowMesh);
 
     // Outer rounded pastel biscuit-cream tray frame
     const trayGeo = new RoundedBoxGeometry(boardW + 0.56, boardH + 0.56, 0.24, 4, 0.28);
     const trayMat = new THREE.MeshPhysicalMaterial({
       color: new THREE.Color('#f4d6c6'),
-      roughness: 0.34,
+      roughness: 0.32,
       metalness: 0.02,
-      clearcoat: 0.45,
-      clearcoatRoughness: 0.20,
-      sheen: 0.22,
-      sheenRoughness: 0.40,
+      clearcoat: 0.50,
+      clearcoatRoughness: 0.18,
+      sheen: 0.26,
+      sheenRoughness: 0.36,
       sheenColor: new THREE.Color('#ffc4d4'),
-      envMapIntensity: 0.45,
+      specularIntensity: 0.72,
+      specularColor: new THREE.Color('#fff0db'),
+      envMapIntensity: 0.48,
     });
     const trayMesh = new THREE.Mesh(trayGeo, trayMat);
     trayMesh.position.set(0, 0, -0.30);
     this.boardGroup.add(trayMesh);
 
+    // Subtle warm luminous rim accent framing the inner bed
+    const rimAccentGeo = new RoundedBoxGeometry(boardW + 0.28, boardH + 0.28, 0.05, 3, 0.20);
+    const rimAccentMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color('#ffe5c8'),
+      transparent: true,
+      opacity: 0.34,
+      depthWrite: false,
+    });
+    const rimAccentMesh = new THREE.Mesh(rimAccentGeo, rimAccentMat);
+    rimAccentMesh.position.set(0, 0, -0.205);
+    this.boardGroup.add(rimAccentMesh);
+
     // Inner recessed warm cocoa-rose macaron bed so cream fur toes pop clearly
     const innerGeo = new RoundedBoxGeometry(boardW + 0.2, boardH + 0.2, 0.08, 3, 0.18);
     const innerMat = new THREE.MeshPhysicalMaterial({
       color: new THREE.Color('#c8998f'),
-      roughness: 0.62,
+      roughness: 0.60,
       metalness: 0.01,
-      clearcoat: 0.10,
-      clearcoatRoughness: 0.38,
-      envMapIntensity: 0.30,
+      clearcoat: 0.12,
+      clearcoatRoughness: 0.36,
+      envMapIntensity: 0.32,
     });
     const innerMesh = new THREE.Mesh(innerGeo, innerMat);
     innerMesh.position.set(0, 0, -0.20);
@@ -309,19 +418,19 @@ export class BoardScene3D {
     const socketGeo = new RoundedBoxGeometry(0.86, 0.86, 0.024, 2, 0.15);
     const socketMatEven = new THREE.MeshPhysicalMaterial({
       color: new THREE.Color('#e2bbb2'),
-      roughness: 0.56,
+      roughness: 0.54,
       metalness: 0.01,
-      clearcoat: 0.10,
-      clearcoatRoughness: 0.34,
-      envMapIntensity: 0.28,
+      clearcoat: 0.12,
+      clearcoatRoughness: 0.32,
+      envMapIntensity: 0.30,
     });
     const socketMatOdd = new THREE.MeshPhysicalMaterial({
       color: new THREE.Color('#d3a69c'),
-      roughness: 0.56,
+      roughness: 0.54,
       metalness: 0.01,
-      clearcoat: 0.10,
-      clearcoatRoughness: 0.34,
-      envMapIntensity: 0.28,
+      clearcoat: 0.12,
+      clearcoatRoughness: 0.32,
+      envMapIntensity: 0.30,
     });
 
     for (let r = 0; r < this.rows; r++) {
@@ -345,11 +454,23 @@ export class BoardScene3D {
       }
     }
 
-    this.disposableGeometries.push(trayGeo, innerGeo, socketGeo);
-    this.disposableMaterials.push(trayMat, innerMat, socketMatEven, socketMatOdd);
+    this.disposableGeometries.push(glowPlaneGeo, trayGeo, rimAccentGeo, innerGeo, socketGeo);
+    this.disposableMaterials.push(
+      glowMat,
+      trayMat,
+      rimAccentMat,
+      innerMat,
+      socketMatEven,
+      socketMatOdd,
+    );
+
+    return { glowMat, glowTexture };
   }
 
-  private buildSelectionRing(): THREE.Mesh {
+  private buildSelectionRing(): {
+    ring: THREE.Mesh;
+    ringMat: THREE.MeshBasicMaterial;
+  } {
     const ringGeo = new THREE.RingGeometry(0.41, 0.485, 40);
     const ringMat = new THREE.MeshBasicMaterial({
       color: new THREE.Color('#ff9f1c'),
@@ -362,11 +483,11 @@ export class BoardScene3D {
     ring.visible = false;
     ring.position.z = -0.136;
 
-    const haloGeo = new THREE.RingGeometry(0.47, 0.535, 40);
+    const haloGeo = new THREE.RingGeometry(0.47, 0.545, 40);
     const haloMat = new THREE.MeshBasicMaterial({
       color: new THREE.Color('#ffbe0b'),
       transparent: true,
-      opacity: 0.42,
+      opacity: 0.46,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
@@ -376,7 +497,7 @@ export class BoardScene3D {
 
     this.disposableGeometries.push(ringGeo, haloGeo);
     this.disposableMaterials.push(ringMat, haloMat);
-    return ring;
+    return { ring, ringMat };
   }
 
   private initSparklePool(): void {
@@ -400,40 +521,242 @@ export class BoardScene3D {
     }
   }
 
+  private initShockwavePool(): void {
+    const ringGeo = new THREE.RingGeometry(0.26, 0.39, 36);
+    this.disposableGeometries.push(ringGeo);
+
+    for (let i = 0; i < SHOCKWAVE_POOL_SIZE; i++) {
+      const material = new THREE.MeshBasicMaterial({
+        color: new THREE.Color('#ffd86b'),
+        transparent: true,
+        opacity: 0,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      this.disposableMaterials.push(material);
+
+      const mesh = new THREE.Mesh(ringGeo, material);
+      mesh.visible = false;
+      this.vfxGroup.add(mesh);
+      this.shockwavePool.push({
+        mesh,
+        material,
+        active: false,
+        elapsedMs: 0,
+        lifeMs: 360,
+        startScale: 0.35,
+        maxScale: 1.9,
+      });
+    }
+  }
+
+  private initPopupPool(): void {
+    for (let i = 0; i < POPUP_POOL_SIZE; i++) {
+      const el = document.createElement('div');
+      el.className = 'board-popup-item';
+      el.style.position = 'absolute';
+      el.style.left = '0px';
+      el.style.top = '0px';
+      el.style.pointerEvents = 'none';
+      el.style.userSelect = 'none';
+      el.style.display = 'none';
+      el.style.flexDirection = 'column';
+      el.style.alignItems = 'center';
+      el.style.gap = '2px';
+      el.style.whiteSpace = 'nowrap';
+      el.style.willChange = 'transform, opacity';
+
+      const countEl = document.createElement('span');
+      countEl.style.display = 'inline-block';
+      countEl.style.padding = '2px 9px';
+      countEl.style.borderRadius = '999px';
+      countEl.style.fontWeight = '900';
+      countEl.style.fontSize = '0.92rem';
+      countEl.style.lineHeight = '1.15';
+      countEl.style.color = '#ffffff';
+      countEl.style.border = '1.5px solid rgba(255, 255, 255, 0.92)';
+      countEl.style.boxShadow = '0 3px 10px rgba(58, 37, 65, 0.28)';
+      countEl.style.textShadow = '0 1px 2px rgba(42, 18, 48, 0.65)';
+
+      const comboEl = document.createElement('span');
+      comboEl.style.display = 'none';
+      comboEl.style.padding = '1px 8px';
+      comboEl.style.borderRadius = '999px';
+      comboEl.style.fontWeight = '900';
+      comboEl.style.fontSize = '0.7rem';
+      comboEl.style.lineHeight = '1.2';
+      comboEl.style.color = '#3a2000';
+      comboEl.style.background = 'linear-gradient(180deg, #ffe678 0%, #ffb627 100%)';
+      comboEl.style.border = '1.5px solid #fff6cf';
+      comboEl.style.boxShadow = '0 2px 6px rgba(120, 65, 0, 0.25)';
+
+      el.appendChild(countEl);
+      el.appendChild(comboEl);
+      this.popupOverlayEl.appendChild(el);
+
+      this.popupPool.push({
+        el,
+        countEl,
+        comboEl,
+        active: false,
+        elapsedMs: 0,
+        lifeMs: POPUP_DURATION_MS,
+        startX: 0,
+        startY: 0,
+      });
+    }
+  }
+
   private nextSparkleRand(): number {
     this.sparkleSeed = (this.sparkleSeed * 1664525 + 1013904223) >>> 0;
     return this.sparkleSeed / 4294967296;
   }
 
-  private emitSparkleBurst(x: number, y: number, z: number, kind: TileKind): void {
+  private emitSparkleBurst(
+    x: number,
+    y: number,
+    z: number,
+    kind: TileKind,
+    wave: 1 | 2,
+  ): void {
     const sparkleMat = this.pawMaterials.sets[kind].sparkleMat;
+    const count = wave === 1 ? SPARKLES_PER_TILE_WAVE1 : SPARKLES_PER_TILE_WAVE2;
     let spawned = 0;
 
-    for (let i = 0; i < this.sparklePool.length && spawned < SPARKLES_PER_TILE; i++) {
+    for (let i = 0; i < this.sparklePool.length && spawned < count; i++) {
       const p = this.sparklePool[i];
       if (p.active) continue;
 
-      const baseAngle = (spawned / SPARKLES_PER_TILE) * Math.PI * 2;
+      const angleOffset = wave === 2 ? Math.PI / count : 0;
+      const baseAngle = (spawned / count) * Math.PI * 2 + angleOffset;
       const angle = baseAngle + (this.nextSparkleRand() - 0.5) * 0.45;
-      const speed = 1.45 + this.nextSparkleRand() * 1.15;
+      const speed =
+        wave === 1
+          ? 1.55 + this.nextSparkleRand() * 1.25
+          : 1.15 + this.nextSparkleRand() * 0.95;
 
       p.active = true;
       p.elapsedMs = 0;
-      p.lifeMs = 300 + this.nextSparkleRand() * 120;
+      p.lifeMs =
+        wave === 1
+          ? 340 + this.nextSparkleRand() * 130
+          : 380 + this.nextSparkleRand() * 140;
       p.vx = Math.cos(angle) * speed;
       p.vy = Math.sin(angle) * speed;
-      p.vz = 0.8 + this.nextSparkleRand() * 0.9;
-      p.spinX = (this.nextSparkleRand() - 0.5) * 10;
-      p.spinZ = (this.nextSparkleRand() - 0.5) * 12;
-      p.maxScale = 0.85 + this.nextSparkleRand() * 0.5;
+      p.vz =
+        wave === 1
+          ? 0.95 + this.nextSparkleRand() * 0.95
+          : 1.45 + this.nextSparkleRand() * 1.05;
+      p.spinX = (this.nextSparkleRand() - 0.5) * 11;
+      p.spinZ = (this.nextSparkleRand() - 0.5) * 13;
+      p.maxScale =
+        wave === 1
+          ? 0.95 + this.nextSparkleRand() * 0.55
+          : 0.65 + this.nextSparkleRand() * 0.40;
 
       p.mesh.material = sparkleMat;
-      p.mesh.position.set(x + Math.cos(angle) * 0.14, y + Math.sin(angle) * 0.14, z);
+      const radiusOffset = wave === 1 ? 0.14 : 0.22;
+      p.mesh.position.set(
+        x + Math.cos(angle) * radiusOffset,
+        y + Math.sin(angle) * radiusOffset,
+        z,
+      );
       p.mesh.rotation.set(0, 0, angle);
       p.mesh.scale.set(0.25, 0.25, 0.25);
       p.mesh.visible = true;
       spawned++;
     }
+  }
+
+  private emitShockwave(
+    x: number,
+    y: number,
+    z: number,
+    kind: TileKind,
+    maxScale = 1.9,
+  ): void {
+    for (const ring of this.shockwavePool) {
+      if (ring.active) continue;
+      ring.active = true;
+      ring.elapsedMs = 0;
+      ring.lifeMs = maxScale > 2.1 ? 420 : 340;
+      ring.startScale = 0.34;
+      ring.maxScale = maxScale;
+
+      ring.material.color.set(PAW_VISUAL_SPECS[kind].sparkleColor);
+      ring.material.opacity = 0.88;
+      ring.mesh.position.set(x, y, z);
+      ring.mesh.scale.set(ring.startScale, ring.startScale, 1);
+      ring.mesh.visible = true;
+      return;
+    }
+  }
+
+  private emitMatchPopup(step: CascadeStep): void {
+    if (this.disposed || step.clearedTiles.length === 0) return;
+
+    const w = this.container.clientWidth || this.renderer.domElement.clientWidth;
+    const h = this.container.clientHeight || this.renderer.domElement.clientHeight;
+    if (w <= 0 || h <= 0) return;
+
+    let sumX = 0;
+    let sumY = 0;
+    for (const ct of step.clearedTiles) {
+      sumX += this.colToX(ct.coord.col);
+      sumY += this.rowToY(ct.coord.row);
+    }
+    const cx = sumX / step.clearedTiles.length;
+    const cy = sumY / step.clearedTiles.length;
+
+    this.camera.updateMatrixWorld();
+    this.scratchProjVec.set(cx, cy, 0.35).project(this.camera);
+
+    const rawX = (this.scratchProjVec.x * 0.5 + 0.5) * w;
+    const rawY = (-this.scratchProjVec.y * 0.5 + 0.5) * h;
+    const startX = Math.max(46, Math.min(Math.max(46, w - 46), rawX));
+    const startY = Math.max(40, Math.min(Math.max(40, h - 22), rawY));
+
+    const kind: TileKind =
+      step.matches[0]?.kind ?? step.clearedTiles[0]?.tile.kind ?? 'sun';
+    const spec = PAW_VISUAL_SPECS[kind];
+
+    let targetSlot: PopupSlot | null = null;
+    for (const slot of this.popupPool) {
+      if (!slot.active) {
+        targetSlot = slot;
+        break;
+      }
+    }
+    if (!targetSlot) {
+      // Recycle oldest active slot if pool is saturated
+      targetSlot = this.popupPool[0] ?? null;
+      for (const slot of this.popupPool) {
+        if (targetSlot && slot.elapsedMs > targetSlot.elapsedMs) {
+          targetSlot = slot;
+        }
+      }
+    }
+    if (!targetSlot) return;
+
+    targetSlot.active = true;
+    targetSlot.elapsedMs = 0;
+    targetSlot.lifeMs = step.comboIndex > 1 ? 920 : POPUP_DURATION_MS;
+    targetSlot.startX = startX;
+    targetSlot.startY = startY;
+
+    targetSlot.countEl.textContent = `+${step.clearedCount}`;
+    targetSlot.countEl.style.background = `linear-gradient(180deg, ${spec.sparkleColor} 0%, ${spec.rimColor} 100%)`;
+
+    if (step.comboIndex > 1) {
+      targetSlot.comboEl.textContent = `Combo x${step.comboIndex}!`;
+      targetSlot.comboEl.style.display = 'inline-block';
+    } else {
+      targetSlot.comboEl.style.display = 'none';
+    }
+
+    targetSlot.el.style.opacity = '1';
+    targetSlot.el.style.transform = `translate3d(${startX.toFixed(1)}px, ${startY.toFixed(1)}px, 0) translate(-50%, -50%) scale(0.6)`;
+    targetSlot.el.style.display = 'flex';
   }
 
   private updateSparkles(dtMs: number): void {
@@ -449,8 +772,8 @@ export class BoardScene3D {
       }
 
       p.vz -= 2.8 * dtSec;
-      p.vx *= 1 - 1.6 * dtSec;
-      p.vy *= 1 - 1.6 * dtSec;
+      p.vx *= 1 - 1.5 * dtSec;
+      p.vy *= 1 - 1.5 * dtSec;
 
       p.mesh.position.x += p.vx * dtSec;
       p.mesh.position.y += p.vy * dtSec;
@@ -464,6 +787,53 @@ export class BoardScene3D {
           : p.maxScale * (1 - easeInQuad((t - 0.25) / 0.75));
       const s = Math.max(0.01, scaleEnvelope);
       p.mesh.scale.set(s, s, s);
+    }
+  }
+
+  private updateShockwaves(dtMs: number): void {
+    for (const ring of this.shockwavePool) {
+      if (!ring.active) continue;
+      ring.elapsedMs += dtMs;
+      const t = ring.elapsedMs / ring.lifeMs;
+      if (t >= 1) {
+        ring.active = false;
+        ring.mesh.visible = false;
+        ring.material.opacity = 0;
+        continue;
+      }
+
+      const eased = easeOutCubic(t);
+      const s = THREE.MathUtils.lerp(ring.startScale, ring.maxScale, eased);
+      ring.mesh.scale.set(s, s, 1);
+      ring.material.opacity = 0.88 * (1 - easeInQuad(t));
+    }
+  }
+
+  private updatePopups(dtMs: number): void {
+    for (const slot of this.popupPool) {
+      if (!slot.active) continue;
+      slot.elapsedMs += dtMs;
+      const t = slot.elapsedMs / slot.lifeMs;
+      if (t >= 1) {
+        slot.active = false;
+        slot.el.style.display = 'none';
+        continue;
+      }
+
+      const risePx = easeOutCubic(t) * 40;
+      let scale = 1;
+      if (t < 0.16) {
+        scale = THREE.MathUtils.lerp(0.6, 1.15, easeOutCubic(t / 0.16));
+      } else if (t < 0.30) {
+        scale = THREE.MathUtils.lerp(1.15, 1.0, (t - 0.16) / 0.14);
+      }
+
+      const opacity = t < 0.65 ? 1 : Math.max(0, 1 - easeInQuad((t - 0.65) / 0.35));
+      const x = slot.startX;
+      const y = slot.startY - risePx;
+
+      slot.el.style.opacity = opacity.toFixed(3);
+      slot.el.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) translate(-50%, -50%) scale(${scale.toFixed(3)})`;
     }
   }
 
@@ -529,9 +899,14 @@ export class BoardScene3D {
     return this.pawMaterials.textures.isReady();
   }
 
+  public setHintPair(pair: [CellCoord, CellCoord] | null): void {
+    this.hintPair = pair;
+  }
+
   public syncGrid(grid: BoardGrid, cascadeSteps?: CascadeStep[]): void {
     if (this.disposed) return;
 
+    this.hintPair = null;
     this.clearCurrentAnimationState();
 
     // Initial board population: snap immediately with zero animation
@@ -712,7 +1087,8 @@ export class BoardScene3D {
       durationMs: FLIP_DURATION_MS,
       step: nextStep,
       flips,
-      burstEmitted: false,
+      wave1Emitted: false,
+      wave2Emitted: false,
     };
   }
 
@@ -979,7 +1355,7 @@ export class BoardScene3D {
       if (px < minX) minX = px;
       if (py < minY) minY = py;
       if (px > maxX) maxX = px;
-      if (py > maxY) maxY = px;
+      if (py > maxY) maxY = py;
     }
 
     return {
@@ -1096,6 +1472,7 @@ export class BoardScene3D {
     const cell = this.getCellFromClientPos(e.clientX, e.clientY);
     if (!cell) return;
 
+    this.hintPair = null;
     this.activePointerId = e.pointerId;
     this.pointerStartX = e.clientX;
     this.pointerStartY = e.clientY;
@@ -1187,6 +1564,8 @@ export class BoardScene3D {
 
       this.updateAnimations(dtMs);
       this.updateSparkles(dtMs);
+      this.updateShockwaves(dtMs);
+      this.updatePopups(dtMs);
       this.updateIdleEffects();
       this.renderFrame();
 
@@ -1196,28 +1575,71 @@ export class BoardScene3D {
   }
 
   private updateIdleEffects(): void {
+    this.trayGlowMat.opacity = 0.48 + Math.sin(this.totalTimeSec * 2.1) * 0.08;
+
     if (!this.isAnimating && this.selectedCoord && this.isValidCell(this.selectedCoord)) {
+      const breath = 0.5 + 0.5 * Math.sin(this.totalTimeSec * 4.4);
       this.selectionRing.visible = true;
-      const pulse = 1.0 + Math.sin(this.totalTimeSec * 6.5) * 0.055;
+      const pulse = 0.98 + breath * 0.09;
       this.selectionRing.scale.set(pulse, pulse, 1);
+      this.selectionRingMat.opacity = 0.78 + breath * 0.20;
 
       const selectedTile = this.findTileAtCell(this.selectedCoord.row, this.selectedCoord.col);
       for (const tile of this.tilesById.values()) {
         if (tile === selectedTile) {
-          const s = 1.08 + Math.sin(this.totalTimeSec * 6.5) * 0.03;
+          const s = 1.07 + breath * 0.045;
           tile.group.scale.set(s, s, s);
-          tile.group.position.z = 0.14;
+          tile.group.position.z = 0.14 + breath * 0.08;
+          tile.group.rotation.set(
+            -0.045 + Math.sin(this.totalTimeSec * 2.8) * 0.028,
+            0,
+            Math.sin(this.totalTimeSec * 2.1) * 0.022,
+          );
         } else {
           tile.group.scale.set(1, 1, 1);
           tile.group.position.z = 0;
+          tile.group.rotation.set(0, 0, 0);
         }
       }
     } else {
       this.selectionRing.visible = false;
       if (!this.isAnimating) {
+        const hintA =
+          this.hintPair && this.isValidCell(this.hintPair[0])
+            ? this.findTileAtCell(this.hintPair[0].row, this.hintPair[0].col)
+            : null;
+        const hintB =
+          this.hintPair && this.isValidCell(this.hintPair[1])
+            ? this.findTileAtCell(this.hintPair[1].row, this.hintPair[1].col)
+            : null;
+
+        const hintWave = 0.5 + 0.5 * Math.sin(this.totalTimeSec * 5.2);
+        const nudge = Math.max(0, Math.sin(this.totalTimeSec * 5.2)) * 0.085;
+        let dx = 0;
+        let dy = 0;
+        if (hintA && hintB) {
+          dx = Math.sign(hintB.col - hintA.col);
+          dy = -Math.sign(hintB.row - hintA.row);
+        }
+
         for (const tile of this.tilesById.values()) {
-          tile.group.scale.set(1, 1, 1);
-          tile.group.position.z = 0;
+          const baseX = this.colToX(tile.col);
+          const baseY = this.rowToY(tile.row);
+          if (hintA && hintB && (tile === hintA || tile === hintB)) {
+            const dir = tile === hintA ? 1 : -1;
+            const s = 1.04 + hintWave * 0.055;
+            tile.group.scale.set(s, s, s);
+            tile.group.position.set(
+              baseX + dx * nudge * dir,
+              baseY + dy * nudge * dir,
+              0.10 + hintWave * 0.08,
+            );
+            tile.group.rotation.set(0, 0, Math.sin(this.totalTimeSec * 6.0) * 0.045 * dir);
+          } else {
+            tile.group.scale.set(1, 1, 1);
+            tile.group.position.set(baseX, baseY, 0);
+            tile.group.rotation.set(0, 0, 0);
+          }
         }
       }
     }
@@ -1257,17 +1679,21 @@ export class BoardScene3D {
       this.phase.elapsedMs += dtMs;
       const t = Math.min(1, this.phase.elapsedMs / this.phase.durationMs);
       const eased = easeOutCubic(t);
+      const arc = Math.sin(t * Math.PI);
 
       for (const move of this.phase.moves) {
         const x = THREE.MathUtils.lerp(move.fromX, move.toX, eased);
         const y = THREE.MathUtils.lerp(move.fromY, move.toY, eased);
-        const z = THREE.MathUtils.lerp(move.fromZ, move.toZ, eased) + Math.sin(t * Math.PI) * move.hopZ;
+        const z = THREE.MathUtils.lerp(move.fromZ, move.toZ, eased) + arc * move.hopZ;
         move.tile.group.position.set(x, y, z);
+        const s = move.hopZ > 0 ? 1 + arc * 0.065 : 1 - arc * 0.025;
+        move.tile.group.scale.set(s, s, s);
       }
 
       if (t >= 1) {
         for (const move of this.phase.moves) {
           move.tile.group.position.set(move.toX, move.toY, move.toZ);
+          move.tile.group.scale.set(1, 1, 1);
         }
         this.beginNextCascadeStep();
       }
@@ -1342,14 +1768,50 @@ export class BoardScene3D {
         flip.tile.group.scale.set(sx, sy, sz);
       }
 
-      if (!this.phase.burstEmitted && !this.flipHold && t >= 0.62) {
-        this.phase.burstEmitted = true;
+      if (!this.phase.wave1Emitted && !this.flipHold && t >= 0.56) {
+        this.phase.wave1Emitted = true;
         for (const flip of this.phase.flips) {
           this.emitSparkleBurst(
             flip.tile.group.position.x,
             flip.tile.group.position.y,
             zLift + 0.05,
             flip.kind,
+            1,
+          );
+          this.emitShockwave(
+            flip.tile.group.position.x,
+            flip.tile.group.position.y,
+            zLift * 0.45,
+            flip.kind,
+            1.85,
+          );
+        }
+
+        for (const match of this.phase.step.matches) {
+          if (match.cells.length === 0) continue;
+          let mx = 0;
+          let my = 0;
+          for (const cell of match.cells) {
+            mx += this.colToX(cell.col);
+            my += this.rowToY(cell.row);
+          }
+          mx /= match.cells.length;
+          my /= match.cells.length;
+          this.emitShockwave(mx, my, 0.22, match.kind, 2.5);
+        }
+
+        this.emitMatchPopup(this.phase.step);
+      }
+
+      if (!this.phase.wave2Emitted && !this.flipHold && t >= 0.72) {
+        this.phase.wave2Emitted = true;
+        for (const flip of this.phase.flips) {
+          this.emitSparkleBurst(
+            flip.tile.group.position.x,
+            flip.tile.group.position.y,
+            zLift + 0.08,
+            flip.kind,
+            2,
           );
         }
       }
@@ -1368,24 +1830,32 @@ export class BoardScene3D {
       this.phase.elapsedMs += dtMs;
       const t = Math.min(1, this.phase.elapsedMs / this.phase.durationMs);
 
-      const dropT = Math.min(1, t / 0.74);
+      const dropT = Math.min(1, t / 0.64);
       const dropEase = easeInQuad(dropT);
 
       let sx = 1;
       let sy = 1;
       let sz = 1;
-      if (t > 0.74) {
-        const landP = (t - 0.74) / 0.26;
-        const squash = Math.sin(landP * Math.PI);
-        sx = 1 + squash * 0.12;
-        sy = 1 - squash * 0.12;
-        sz = 1 + squash * 0.06;
+      let bounceZ = 0;
+      if (t <= 0.64) {
+        const stretch = dropEase * 0.09;
+        sx = 1 - stretch * 0.48;
+        sy = 1 + stretch;
+        sz = 1 - stretch * 0.25;
+      } else {
+        const landP = (t - 0.64) / 0.36;
+        const env = Math.exp(-landP * 4.4);
+        const osc = Math.sin(landP * Math.PI * 2.6);
+        sx = 1 + 0.17 * env * osc;
+        sy = 1 - 0.18 * env * osc;
+        sz = 1 + 0.10 * env * osc;
+        bounceZ = Math.max(0, -osc) * 0.045 * env;
       }
 
       for (const move of this.phase.moves) {
         const x = THREE.MathUtils.lerp(move.fromX, move.toX, dropEase);
         const y = THREE.MathUtils.lerp(move.fromY, move.toY, dropEase);
-        move.tile.group.position.set(x, y, 0);
+        move.tile.group.position.set(x, y, bounceZ);
         move.tile.group.scale.set(sx, sy, sz);
       }
 
@@ -1402,17 +1872,32 @@ export class BoardScene3D {
     if (this.phase.type === 'settle') {
       this.phase.elapsedMs += dtMs;
       const t = Math.min(1, this.phase.elapsedMs / this.phase.durationMs);
-      const eased = easeOutCubic(t);
+      const moveT = Math.min(1, t / 0.78);
+      const eased = easeOutCubic(moveT);
+
+      let landSx = 1;
+      let landSy = 1;
+      let landSz = 1;
+      if (t > 0.68) {
+        const landP = (t - 0.68) / 0.32;
+        const env = Math.exp(-landP * 4.2);
+        const osc = Math.sin(landP * Math.PI * 2.2);
+        landSx = 1 + 0.11 * env * osc;
+        landSy = 1 - 0.11 * env * osc;
+        landSz = 1 + 0.06 * env * osc;
+      }
 
       for (const move of this.phase.moves) {
         const x = THREE.MathUtils.lerp(move.fromX, move.toX, eased);
         const y = THREE.MathUtils.lerp(move.fromY, move.toY, eased);
-        const z = THREE.MathUtils.lerp(move.fromZ, move.toZ, eased) + Math.sin(t * Math.PI) * move.hopZ;
+        const z = THREE.MathUtils.lerp(move.fromZ, move.toZ, eased) + Math.sin(moveT * Math.PI) * move.hopZ;
         move.tile.group.position.set(x, y, z);
 
         if (move.isSpawn) {
-          const s = THREE.MathUtils.lerp(0.25, 1, eased);
-          move.tile.group.scale.set(s, s, s);
+          const base = THREE.MathUtils.lerp(0.25, 1, eased);
+          move.tile.group.scale.set(base * landSx, base * landSy, base * landSz);
+        } else {
+          move.tile.group.scale.set(landSx, landSy, landSz);
         }
       }
 
@@ -1464,12 +1949,29 @@ export class BoardScene3D {
     }
     this.sparklePool.length = 0;
 
+    for (const ring of this.shockwavePool) {
+      ring.active = false;
+      ring.mesh.visible = false;
+      this.vfxGroup.remove(ring.mesh);
+    }
+    this.shockwavePool.length = 0;
+
+    for (const slot of this.popupPool) {
+      slot.active = false;
+      slot.el.style.display = 'none';
+    }
+    this.popupPool.length = 0;
+    if (this.popupOverlayEl.parentElement === this.container) {
+      this.container.removeChild(this.popupOverlayEl);
+    }
+
     for (const geo of this.disposableGeometries) {
       geo.dispose();
     }
     for (const mat of this.disposableMaterials) {
       mat.dispose();
     }
+    this.trayGlowTexture.dispose();
 
     disposePawGeometries(this.pawGeometries);
     disposePawMaterialBank(this.pawMaterials);

@@ -1,0 +1,658 @@
+import { getCatAssets } from '../assets/catAssets.ts';
+import { HOME_BG_URLS, HOME_ITEM_URLS } from '../assets/homeAssets.ts';
+import { GAME_CONFIG } from '../config.ts';
+import type {
+  GameSnapshot,
+  HomeItemBonuses,
+  Rarity,
+  RoomSlotCategory,
+  RoomSlotId,
+} from '../core/types.ts';
+import { CAT_BY_ID, CAT_CATALOG } from '../gacha/catalog.ts';
+import {
+  getEffectiveBonusesForTier,
+  scaleComfortValue,
+} from '../home/bonuses.ts';
+import {
+  FURNISHING_BY_ID,
+  FURNISHING_CATALOG,
+  HOME_CATALOG,
+} from '../home/catalog.ts';
+import {
+  CAT_ROAM_WAYPOINTS,
+  ROOM_SLOT_BY_ID,
+  ROOM_SLOTS,
+} from '../home/room.ts';
+import { t, type Locale, type TranslationKey } from '../i18n/index.ts';
+
+export interface CatHomeViewActions {
+  onEquipHome: (homeId: string) => void;
+  onPlaceItem: (slotId: RoomSlotId, itemId: string) => void;
+  onRemoveItem: (slotId: RoomSlotId) => void;
+  onMoveItem: (fromSlotId: RoomSlotId, toSlotId: RoomSlotId) => void;
+  onSetResidentCats: (catIds: string[]) => void;
+  onPetCat: (catId: string) => void;
+  onGoToGacha: () => void;
+}
+
+type TrayFilter = 'all' | RoomSlotCategory;
+
+const RARITY_SYMBOLS: Record<Rarity, string> = {
+  common: 'C',
+  rare: 'R',
+  sr: 'SR',
+  ssr: 'SSR',
+};
+
+const SLOT_CATEGORY_ICON: Record<RoomSlotCategory, string> = {
+  furniture: '🛋',
+  scratcher: '🪵',
+  toy: '🧶',
+};
+
+function escapeHtml(value: string): string {
+  return value
+    .replaceAll('&', '&amp;')
+    .replaceAll('<', '&lt;')
+    .replaceAll('>', '&gt;')
+    .replaceAll('"', '&quot;')
+    .replaceAll("'", '&#39;');
+}
+
+function getPartnerSlot(slotId: RoomSlotId): RoomSlotId {
+  switch (slotId) {
+    case 'furn_left':
+      return 'furn_right';
+    case 'furn_right':
+      return 'furn_left';
+    case 'scratch_left':
+      return 'scratch_right';
+    case 'scratch_right':
+      return 'scratch_left';
+    case 'toy_center':
+      return 'toy_nook';
+    case 'toy_nook':
+      return 'toy_center';
+  }
+}
+
+function formatBonusChips(bonuses: HomeItemBonuses, locale: Locale): string {
+  const chips: string[] = [];
+  if (bonuses.extraMoves > 0) {
+    chips.push(
+      `<span class="home-mini-chip">${escapeHtml(
+        t(locale, 'home.bonusMoves', { count: bonuses.extraMoves }),
+      )}</span>`,
+    );
+  }
+  if (bonuses.scoreMultiplierPct > 0) {
+    chips.push(
+      `<span class="home-mini-chip">${escapeHtml(
+        t(locale, 'home.bonusScore', { pct: bonuses.scoreMultiplierPct }),
+      )}</span>`,
+    );
+  }
+  if (bonuses.coinBonusPct > 0) {
+    chips.push(
+      `<span class="home-mini-chip">${escapeHtml(
+        t(locale, 'home.bonusCoins', { pct: bonuses.coinBonusPct }),
+      )}</span>`,
+    );
+  }
+  if (bonuses.startingCharge > 0) {
+    chips.push(
+      `<span class="home-mini-chip">${escapeHtml(
+        t(locale, 'home.bonusCharge', { count: bonuses.startingCharge }),
+      )}</span>`,
+    );
+  }
+  if (bonuses.gachaDiscountPct > 0) {
+    chips.push(
+      `<span class="home-mini-chip">${escapeHtml(
+        t(locale, 'home.bonusDiscount', { pct: bonuses.gachaDiscountPct }),
+      )}</span>`,
+    );
+  }
+  return chips.join('');
+}
+
+export class CatHomeViewController {
+  private selectedSlotId: RoomSlotId = 'furn_left';
+  private activeFilter: TrayFilter = 'all';
+
+  public render(
+    container: HTMLElement,
+    state: GameSnapshot,
+    actions: CatHomeViewActions,
+  ): void {
+    const { locale } = state;
+
+    // Preserve horizontal strip scroll positions across re-renders
+    const prevSwitcherScroll =
+      container.querySelector<HTMLElement>('[data-testid="home-switcher"]')
+        ?.scrollLeft ?? 0;
+    const prevResidentsScroll =
+      container.querySelector<HTMLElement>('[data-testid="home-residents-bar"]')
+        ?.scrollLeft ?? 0;
+
+    const equippedBgUrl = HOME_BG_URLS[state.equippedHomeId] ?? '';
+
+    // 1. Home Switcher Bar
+    const homePillsHtml = HOME_CATALOG.map((home) => {
+      const owned = state.unlockedHomes[home.id];
+      const isUnlocked = Boolean(owned);
+      const isEquipped = state.equippedHomeId === home.id;
+      const tier = owned?.tier ?? 1;
+
+      return `
+        <button
+          type="button"
+          class="home-switch-pill home-switch-pill--${home.rarity} ${isEquipped ? 'is-equipped' : ''} ${isUnlocked ? 'is-unlocked' : 'is-locked'}"
+          data-testid="home-switch-btn-${home.id}"
+          ${isUnlocked ? '' : 'disabled'}
+          title="${escapeHtml(
+            isUnlocked ? t(locale, home.descKey) : t(locale, 'home.lockedHint'),
+          )}"
+        >
+          <span class="cat-badge rarity-${home.rarity}">${escapeHtml(RARITY_SYMBOLS[home.rarity])}</span>
+          <span class="home-switch-name">${escapeHtml(t(locale, home.nameKey))}</span>
+          ${
+            isUnlocked
+              ? `<span class="home-switch-badge">${escapeHtml(
+                  isEquipped
+                    ? t(locale, 'home.equipped')
+                    : t(locale, 'home.tierBadge', { tier }),
+                )}</span>`
+              : `<span class="home-switch-lock" aria-hidden="true">🔒</span>`
+          }
+        </button>
+      `;
+    }).join('');
+
+    // 2. Room Stage Slots
+    const placedSlotByItemId = new Map<string, RoomSlotId>();
+    for (const [slotKey, itemId] of Object.entries(state.placedItems)) {
+      if (itemId) {
+        placedSlotByItemId.set(itemId, slotKey as RoomSlotId);
+      }
+    }
+
+    const roomSlotsHtml = ROOM_SLOTS.map((slot) => {
+      const itemId = state.placedItems[slot.id];
+      const itemDef = itemId ? FURNISHING_BY_ID.get(itemId) : undefined;
+      const ownedItem = itemId ? state.ownedHomeItems[itemId] : undefined;
+      const isSelected = this.selectedSlotId === slot.id;
+      const isOccupied = Boolean(itemDef && ownedItem);
+
+      const styleAttr = `left: ${slot.xPct}%; top: ${slot.yPct}%; z-index: ${slot.zIndex}; --slot-scale: ${slot.scale};`;
+
+      if (isOccupied && itemDef && ownedItem) {
+        return `
+          <button
+            type="button"
+            class="home-room-slot is-occupied ${isSelected ? 'is-selected' : ''}"
+            style="${styleAttr}"
+            data-testid="home-slot-${slot.id}"
+            aria-label="${escapeHtml(t(locale, slot.labelKey))}: ${escapeHtml(t(locale, itemDef.nameKey))}"
+          >
+            <img
+              class="home-slot-item-img"
+              src="${HOME_ITEM_URLS[itemDef.id] ?? ''}"
+              alt="${escapeHtml(t(locale, itemDef.nameKey))}"
+            />
+            <span class="home-slot-tier-chip">T${ownedItem.tier}</span>
+          </button>
+        `;
+      }
+
+      return `
+        <button
+          type="button"
+          class="home-room-slot is-empty ${isSelected ? 'is-selected' : ''}"
+          style="${styleAttr}"
+          data-testid="home-slot-${slot.id}"
+          aria-label="${escapeHtml(t(locale, slot.labelKey))} (${escapeHtml(t(locale, 'home.emptySlot'))})"
+        >
+          <span class="home-slot-empty-ring">
+            <span class="home-slot-empty-icon" aria-hidden="true">${SLOT_CATEGORY_ICON[slot.category]}</span>
+            <span class="home-slot-empty-plus">+</span>
+          </span>
+        </button>
+      `;
+    }).join('');
+
+    // 3. Roaming Resident Cats on Stage (up to 6)
+    const activeResidents = state.residentCatIds
+      .filter((id) => Boolean(state.collection[id] && CAT_BY_ID.has(id)))
+      .slice(0, GAME_CONFIG.economy.maxResidentCats);
+
+    const roomCatsHtml = activeResidents
+      .map((catId, index) => {
+        const cat = CAT_BY_ID.get(catId);
+        if (!cat) return '';
+        const wp = CAT_ROAM_WAYPOINTS[index % CAT_ROAM_WAYPOINTS.length];
+        const assets = getCatAssets(cat);
+        const patrolDelay = `${-(index * 1.15).toFixed(2)}s`;
+        const patrolDur = `${(4.2 + (index % 3) * 0.8).toFixed(1)}s`;
+        const bobDur = `${(2.1 + (index % 2) * 0.5).toFixed(1)}s`;
+
+        return `
+          <button
+            type="button"
+            class="home-room-cat"
+            data-testid="home-room-cat-${cat.id}"
+            style="left: ${wp.xPct}%; top: ${wp.yPct}%; z-index: ${wp.zIndex}; --cat-scale: ${wp.scale}; --patrol-dur: ${patrolDur}; --patrol-delay: ${patrolDelay}; --bob-dur: ${bobDur};"
+            title="${escapeHtml(t(locale, cat.nameKey))}"
+            aria-label="${escapeHtml(t(locale, cat.nameKey))}"
+          >
+            <span class="home-cat-patrol-wrap">
+              <img
+                class="home-room-cat-img"
+                src="${assets.characterUrl}"
+                alt="${escapeHtml(t(locale, cat.nameKey))}"
+              />
+              <span class="home-room-cat-shadow" aria-hidden="true"></span>
+            </span>
+          </button>
+        `;
+      })
+      .join('');
+
+    // 4. Live Bonus Summary + Comfort Milestone Progress
+    const b = state.homeBonuses;
+    const nextComfortTarget = b.comfort < 50 ? 50 : b.comfort < 150 ? 150 : null;
+    const nextMovesReward = b.comfort < 50 ? 1 : 2;
+    const comfortPct = nextComfortTarget
+      ? Math.min(100, Math.round((b.comfort / nextComfortTarget) * 100))
+      : 100;
+    const comfortMilestoneText = nextComfortTarget
+      ? t(locale, 'home.comfortNext', {
+          moves: nextMovesReward,
+          current: b.comfort,
+          target: nextComfortTarget,
+        })
+      : t(locale, 'home.comfortMax');
+
+    const bonusSummaryHtml = `
+      <section class="panel-card home-bonus-card" data-testid="home-bonus-summary">
+        <div class="home-bonus-head">
+          <h3 class="home-section-label">${escapeHtml(t(locale, 'home.bonusSummaryTitle'))}</h3>
+          <span class="home-comfort-pill">
+            ✨ ${escapeHtml(t(locale, 'home.comfort', { comfort: b.comfort }))}
+          </span>
+        </div>
+        <div class="home-bonus-chips">
+          <span class="home-bonus-stat">🎯 ${escapeHtml(t(locale, 'home.bonusMoves', { count: b.extraMoves }))}</span>
+          <span class="home-bonus-stat">⭐ ${escapeHtml(t(locale, 'home.bonusScore', { pct: b.scoreMultiplierPct }))}</span>
+          <span class="home-bonus-stat">🐟 ${escapeHtml(t(locale, 'home.bonusCoins', { pct: b.coinBonusPct }))}</span>
+          <span class="home-bonus-stat">⚡ ${escapeHtml(t(locale, 'home.bonusCharge', { count: b.startingCharge }))}</span>
+          <span class="home-bonus-stat">🎟 ${escapeHtml(t(locale, 'home.bonusDiscount', { pct: b.gachaDiscountPct }))}</span>
+        </div>
+        <div class="home-comfort-milestone">
+          <div class="home-comfort-milestone-text">${escapeHtml(comfortMilestoneText)}</div>
+          <div class="home-comfort-milestone-track">
+            <div class="home-comfort-milestone-fill" style="width: ${comfortPct}%"></div>
+          </div>
+        </div>
+      </section>
+    `;
+
+    // 5. All Owned Cats Resident Selector (up to 27)
+    const ownedCats = CAT_CATALOG.filter((cat) =>
+      Boolean(state.collection[cat.id]),
+    ).sort((a, bCat) => {
+      const aRes = activeResidents.includes(a.id) ? 0 : 1;
+      const bRes = activeResidents.includes(bCat.id) ? 0 : 1;
+      return aRes - bRes;
+    });
+
+    const residentButtonsHtml = ownedCats
+      .map((cat) => {
+        const isActive = activeResidents.includes(cat.id);
+        const assets = getCatAssets(cat);
+        return `
+          <button
+            type="button"
+            class="home-resident-btn ${isActive ? 'is-resident' : ''}"
+            data-testid="home-resident-btn-${cat.id}"
+            aria-pressed="${isActive ? 'true' : 'false'}"
+          >
+            <img
+              class="home-resident-avatar"
+              src="${assets.characterUrl}"
+              alt="${escapeHtml(t(locale, cat.nameKey))}"
+              width="34"
+              height="42"
+            />
+            <span class="home-resident-name">${escapeHtml(t(locale, cat.nameKey))}</span>
+            ${isActive ? '<span class="home-resident-check" aria-hidden="true">✓</span>' : ''}
+          </button>
+        `;
+      })
+      .join('');
+
+    // 6. Room Tray / Furnishings Inventory
+    const selectedSlotSpec = ROOM_SLOT_BY_ID.get(this.selectedSlotId) ?? ROOM_SLOTS[0];
+    const selectedPlacedItemId = state.placedItems[selectedSlotSpec.id];
+    const selectedPlacedItem = selectedPlacedItemId
+      ? FURNISHING_BY_ID.get(selectedPlacedItemId)
+      : undefined;
+
+    const filterButtons: Array<{ id: TrayFilter; labelKey: TranslationKey }> = [
+      { id: 'all', labelKey: 'home.filter.all' },
+      { id: 'furniture', labelKey: 'home.filter.furniture' },
+      { id: 'scratcher', labelKey: 'home.filter.scratcher' },
+      { id: 'toy', labelKey: 'home.filter.toy' },
+    ];
+
+    const filtersHtml = filterButtons
+      .map((f) => {
+        const active = this.activeFilter === f.id;
+        return `
+          <button
+            type="button"
+            class="home-filter-pill ${active ? 'is-active' : ''}"
+            data-testid="home-filter-${f.id}"
+          >
+            ${escapeHtml(t(locale, f.labelKey))}
+          </button>
+        `;
+      })
+      .join('');
+
+    const ownedItems = FURNISHING_CATALOG.filter((item) => {
+      if (!state.ownedHomeItems[item.id]) return false;
+      if (this.activeFilter === 'all') return true;
+      return item.kind === this.activeFilter;
+    }).sort((a, bItem) => {
+      const aCompat = a.kind === selectedSlotSpec.category ? 0 : 1;
+      const bCompat = bItem.kind === selectedSlotSpec.category ? 0 : 1;
+      if (aCompat !== bCompat) return aCompat - bCompat;
+      return 0;
+    });
+
+    const trayItemsHtml =
+      ownedItems.length === 0
+        ? `
+          <div class="home-empty-tray">
+            <p class="home-empty-tray-text">${escapeHtml(t(locale, 'home.noItemsInCategory'))}</p>
+            <button type="button" class="btn-secondary home-goto-gacha-btn" data-testid="home-goto-gacha-btn">
+              ${escapeHtml(t(locale, 'nav.gacha'))}
+            </button>
+          </div>
+        `
+        : `
+          <div class="home-tray-grid">
+            ${ownedItems
+              .map((item) => {
+                const owned = state.ownedHomeItems[item.id]!;
+                const scaledBonuses = getEffectiveBonusesForTier(
+                  item.bonuses,
+                  owned.tier,
+                );
+                const scaledComfort = scaleComfortValue(
+                  item.comfortValue,
+                  owned.tier,
+                );
+                const currentSlot = placedSlotByItemId.get(item.id);
+                const isInSelectedSlot = currentSlot === selectedSlotSpec.id;
+                const isCompatible = item.kind === selectedSlotSpec.category;
+
+                return `
+                  <article
+                    class="home-item-card home-item-card--${item.rarity} ${isCompatible ? 'is-compatible' : 'is-other-cat'} ${isInSelectedSlot ? 'is-placed-here' : ''}"
+                    data-testid="home-item-card-${item.id}"
+                  >
+                    <div class="home-item-thumb-wrap">
+                      <img
+                        class="home-item-thumb"
+                        src="${HOME_ITEM_URLS[item.id] ?? ''}"
+                        alt="${escapeHtml(t(locale, item.nameKey))}"
+                      />
+                      <span class="cat-badge rarity-${item.rarity}">${escapeHtml(RARITY_SYMBOLS[item.rarity])}</span>
+                    </div>
+                    <div class="home-item-body">
+                      <div class="home-item-title-row">
+                        <span class="home-item-name">${escapeHtml(t(locale, item.nameKey))}</span>
+                        <span class="home-tier-pill">${escapeHtml(
+                          t(locale, 'home.tierBadge', { tier: owned.tier }),
+                        )}</span>
+                      </div>
+                      <div class="home-item-chips">
+                        <span class="home-mini-chip">✨ +${scaledComfort}</span>
+                        ${formatBonusChips(scaledBonuses, locale)}
+                      </div>
+                    </div>
+                    <div class="home-item-action">
+                      ${
+                        isInSelectedSlot
+                          ? `<button type="button" class="btn-card btn-equipped" data-testid="home-remove-item-${item.id}">${escapeHtml(
+                              t(locale, 'home.remove'),
+                            )}</button>`
+                          : `<button type="button" class="btn-card btn-primary" data-testid="home-place-item-${item.id}">${escapeHtml(
+                              t(locale, 'home.place'),
+                            )}</button>`
+                      }
+                    </div>
+                  </article>
+                `;
+              })
+              .join('')}
+          </div>
+        `;
+
+    container.innerHTML = `
+      <div class="tab-scroll-inner home-tab-inner">
+        <div class="home-switcher-bar" data-testid="home-switcher">
+          ${homePillsHtml}
+        </div>
+
+        <section class="home-stage-card panel-card">
+          <div class="home-stage-frame" data-testid="cat-home-stage">
+            <img
+              class="home-stage-bg"
+              src="${equippedBgUrl}"
+              alt="${escapeHtml(t(locale, 'home.title'))}"
+            />
+            <div class="home-stage-slots">
+              ${roomSlotsHtml}
+            </div>
+            <div class="home-stage-cats">
+              ${roomCatsHtml}
+            </div>
+          </div>
+          <div class="home-slot-toolbar">
+            <div class="home-slot-toolbar-info">
+              <span class="home-slot-toolbar-title">${escapeHtml(t(locale, selectedSlotSpec.labelKey))}</span>
+              <span class="home-slot-toolbar-sub">
+                ${escapeHtml(
+                  selectedPlacedItem
+                    ? t(locale, selectedPlacedItem.nameKey)
+                    : t(locale, 'home.selectSlotHint'),
+                )}
+              </span>
+            </div>
+            ${
+              selectedPlacedItem
+                ? `<div class="home-slot-toolbar-btns">
+                    <button type="button" class="hud-action-btn" data-testid="home-swap-slot-btn">
+                      ${escapeHtml(t(locale, 'home.swap'))}
+                    </button>
+                    <button type="button" class="hud-action-btn home-btn-danger" data-testid="home-remove-slot-btn">
+                      ${escapeHtml(t(locale, 'home.remove'))}
+                    </button>
+                  </div>`
+                : ''
+            }
+          </div>
+        </section>
+
+        ${bonusSummaryHtml}
+
+        <section class="panel-card home-residents-card">
+          <div class="home-section-head">
+            <h3 class="home-section-label">${escapeHtml(
+              t(locale, 'home.residentsTitle', {
+                count: activeResidents.length,
+                max: GAME_CONFIG.economy.maxResidentCats,
+              }),
+            )}</h3>
+          </div>
+          <div class="home-residents-bar" data-testid="home-residents-bar">
+            ${residentButtonsHtml}
+          </div>
+        </section>
+
+        <section class="panel-card home-tray-card" data-testid="home-tray">
+          <div class="home-tray-head">
+            <h3 class="home-section-label">${escapeHtml(t(locale, 'home.inventoryTitle'))}</h3>
+            <div class="home-filter-row">
+              ${filtersHtml}
+            </div>
+          </div>
+          ${trayItemsHtml}
+          <p class="contextual-tip">${escapeHtml(t(locale, 'home.tip'))}</p>
+        </section>
+      </div>
+    `;
+
+    // Restore horizontal scroll positions
+    const newSwitcher = container.querySelector<HTMLElement>(
+      '[data-testid="home-switcher"]',
+    );
+    if (newSwitcher) newSwitcher.scrollLeft = prevSwitcherScroll;
+
+    const newResidentsBar = container.querySelector<HTMLElement>(
+      '[data-testid="home-residents-bar"]',
+    );
+    if (newResidentsBar) newResidentsBar.scrollLeft = prevResidentsScroll;
+
+    // Bind Home Switcher events
+    for (const home of HOME_CATALOG) {
+      if (!state.unlockedHomes[home.id]) continue;
+      container
+        .querySelector<HTMLButtonElement>(
+          `[data-testid="home-switch-btn-${home.id}"]`,
+        )
+        ?.addEventListener('click', () => actions.onEquipHome(home.id));
+    }
+
+    // Bind Room Slot selection events
+    for (const slot of ROOM_SLOTS) {
+      container
+        .querySelector<HTMLButtonElement>(`[data-testid="home-slot-${slot.id}"]`)
+        ?.addEventListener('click', () => {
+          this.selectedSlotId = slot.id;
+          this.activeFilter = slot.category;
+          this.render(container, state, actions);
+        });
+    }
+
+    // Bind Slot Toolbar Swap / Remove
+    container
+      .querySelector<HTMLButtonElement>('[data-testid="home-remove-slot-btn"]')
+      ?.addEventListener('click', () => {
+        actions.onRemoveItem(this.selectedSlotId);
+      });
+
+    container
+      .querySelector<HTMLButtonElement>('[data-testid="home-swap-slot-btn"]')
+      ?.addEventListener('click', () => {
+        const partner = getPartnerSlot(this.selectedSlotId);
+        actions.onMoveItem(this.selectedSlotId, partner);
+        this.selectedSlotId = partner;
+      });
+
+    // Bind Tap-to-Pet on Room Cats
+    for (const catId of activeResidents) {
+      const catBtn = container.querySelector<HTMLButtonElement>(
+        `[data-testid="home-room-cat-${catId}"]`,
+      );
+      catBtn?.addEventListener('click', () => {
+        catBtn.classList.remove('is-petted');
+        void catBtn.offsetWidth;
+        catBtn.classList.add('is-petted');
+
+        const heart = document.createElement('span');
+        heart.className = 'pet-heart';
+        heart.textContent = '♥';
+        catBtn.appendChild(heart);
+        window.setTimeout(() => {
+          heart.remove();
+          catBtn.classList.remove('is-petted');
+        }, 850);
+
+        actions.onPetCat(catId);
+      });
+    }
+
+    // Bind Resident Cat Toggles
+    for (const cat of ownedCats) {
+      container
+        .querySelector<HTMLButtonElement>(
+          `[data-testid="home-resident-btn-${cat.id}"]`,
+        )
+        ?.addEventListener('click', () => {
+          const current = [...activeResidents];
+          const idx = current.indexOf(cat.id);
+          if (idx !== -1) {
+            current.splice(idx, 1);
+          } else {
+            if (current.length >= GAME_CONFIG.economy.maxResidentCats) {
+              current.shift();
+            }
+            current.push(cat.id);
+          }
+          actions.onSetResidentCats(current);
+        });
+    }
+
+    // Bind Filter Pills
+    for (const f of filterButtons) {
+      container
+        .querySelector<HTMLButtonElement>(`[data-testid="home-filter-${f.id}"]`)
+        ?.addEventListener('click', () => {
+          this.activeFilter = f.id;
+          this.render(container, state, actions);
+        });
+    }
+
+    // Bind Inventory Item Place / Remove buttons
+    for (const item of ownedItems) {
+      container
+        .querySelector<HTMLButtonElement>(
+          `[data-testid="home-place-item-${item.id}"]`,
+        )
+        ?.addEventListener('click', () => {
+          let targetSlot = this.selectedSlotId;
+          const currentSlotSpec = ROOM_SLOT_BY_ID.get(targetSlot);
+          if (!currentSlotSpec || currentSlotSpec.category !== item.kind) {
+            const matchingSlot =
+              ROOM_SLOTS.find(
+                (s) => s.category === item.kind && !state.placedItems[s.id],
+              ) ?? ROOM_SLOTS.find((s) => s.category === item.kind);
+            if (matchingSlot) {
+              targetSlot = matchingSlot.id;
+              this.selectedSlotId = targetSlot;
+            }
+          }
+          actions.onPlaceItem(targetSlot, item.id);
+        });
+
+      container
+        .querySelector<HTMLButtonElement>(
+          `[data-testid="home-remove-item-${item.id}"]`,
+        )
+        ?.addEventListener('click', () => {
+          const slot = placedSlotByItemId.get(item.id);
+          if (slot) {
+            actions.onRemoveItem(slot);
+          }
+        });
+    }
+
+    container
+      .querySelector<HTMLButtonElement>('[data-testid="home-goto-gacha-btn"]')
+      ?.addEventListener('click', actions.onGoToGacha);
+  }
+}

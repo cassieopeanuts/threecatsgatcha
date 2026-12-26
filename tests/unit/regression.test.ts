@@ -83,6 +83,14 @@ describe('Gate 2 regression suite', () => {
     const storeEn = new GameStore({ rng: createRng(101), skipStorage: false });
     expect(storeEn.getSnapshot().locale).toBe('en');
     expect(storeEn.getSnapshot().spins).toBe(3);
+    expect(storeEn.getSnapshot().coins).toBe(0);
+    expect(storeEn.getSnapshot().equippedHomeId).toBe('home_sunny_attic');
+    expect(storeEn.getSnapshot().unlockedHomes).toEqual({
+      home_sunny_attic: { id: 'home_sunny_attic', tier: 1 },
+    });
+    expect(storeEn.getSnapshot().ownedHomeItems).toEqual({});
+    expect(storeEn.getSnapshot().placedItems).toEqual({});
+    expect(storeEn.getSnapshot().lastWheelSpin).toBeNull();
 
     // 2. Explicit ?lang=ru must win over persisted locale: 'en'
     const savedEnPayload = JSON.stringify({

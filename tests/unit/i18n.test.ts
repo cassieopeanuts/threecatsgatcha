@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createRng } from '../../src/core/rng.ts';
+import { CAT_CATALOG } from '../../src/gacha/catalog.ts';
+import { FURNISHING_CATALOG, HOME_CATALOG } from '../../src/home/catalog.ts';
 import { detectInitialLocale, en, ru, t } from '../../src/i18n/index.ts';
 import type { TranslationKey } from '../../src/i18n/types.ts';
 import { GameStore } from '../../src/state/gameState.ts';
@@ -10,11 +12,81 @@ function extractPlaceholders(template: string): string[] {
 }
 
 describe('i18n RU / EN parity and GameStore locale switching', () => {
-  it('has 100% key parity between ru and en dictionaries', () => {
+  it('has 100% key parity between ru and en dictionaries including all 27 cats, 4 homes, 15 furnishings, roulette, and Cat Home keys', () => {
     const ruKeys = Object.keys(ru).sort();
     const enKeys = Object.keys(en).sort();
     expect(ruKeys.length).toBeGreaterThan(0);
     expect(enKeys).toEqual(ruKeys);
+
+    const requiredKeys: TranslationKey[] = [
+      'nav.home',
+      'hud.coins',
+      'hud.homeBonus',
+      'gacha.spinWheel',
+      'gacha.spinning',
+      'gacha.buySpinCoins',
+      'gacha.itemType.cat',
+      'gacha.itemType.furniture',
+      'gacha.itemType.scratcher',
+      'gacha.itemType.toy',
+      'gacha.itemType.home',
+      'gacha.duplicateCoins',
+      'gacha.tierUp',
+      'gacha.goToHome',
+      'home.title',
+      'home.comfort',
+      'home.homesTitle',
+      'home.slot.furn_left',
+      'home.slot.furn_right',
+      'home.slot.scratch_left',
+      'home.slot.scratch_right',
+      'home.slot.toy_center',
+      'home.slot.toy_nook',
+      'home.emptySlot',
+      'home.place',
+      'home.remove',
+      'home.equipped',
+      'home.lockedHint',
+      'home.bonusMoves',
+      'home.bonusScore',
+      'home.bonusCoins',
+      'home.bonusCharge',
+      'home.bonusDiscount',
+      'home.petToast.1',
+      'home.petToast.2',
+      'home.petToast.3',
+      'home.inventoryTitle',
+      'home.filter.all',
+      'home.filter.furniture',
+      'home.filter.scratcher',
+      'home.filter.toy',
+      'collection.filter.all',
+      'collection.filter.owned',
+      'collection.filter.locked',
+    ];
+    for (const k of requiredKeys) {
+      expect(ru[k]).toBeDefined();
+      expect(en[k]).toBeDefined();
+    }
+
+    for (const cat of CAT_CATALOG) {
+      expect(ru[cat.nameKey]).toBeDefined();
+      expect(ru[cat.breedKey]).toBeDefined();
+      expect(ru[cat.coatKey]).toBeDefined();
+      expect(ru[cat.taglineKey]).toBeDefined();
+      expect(ru[`cat.${cat.id}.lore` as TranslationKey]).toBeDefined();
+      expect(en[`cat.${cat.id}.lore` as TranslationKey]).toBeDefined();
+      expect(ru[cat.ability.nameKey]).toBeDefined();
+      expect(ru[cat.ability.descriptionKey]).toBeDefined();
+    }
+    for (const home of HOME_CATALOG) {
+      expect(ru[home.nameKey]).toBeDefined();
+      expect(ru[home.descKey]).toBeDefined();
+    }
+    for (const item of FURNISHING_CATALOG) {
+      expect(ru[item.nameKey]).toBeDefined();
+      expect(ru[item.descKey]).toBeDefined();
+    }
   });
 
   it('contains zero empty or whitespace-only translation strings in ru and en', () => {
@@ -45,6 +117,8 @@ describe('i18n RU / EN parity and GameStore locale switching', () => {
     expect(t('en', 'collection.breedCoat', { breed: 'Tabby', coat: 'Ginger' })).toBe(
       'Tabby · Ginger',
     );
+    expect(t('en', 'gacha.buySpinCoins', { cost: 100, count: 1 })).toContain('100');
+    expect(t('ru', 'home.comfort', { comfort: 42 })).toContain('42');
   });
 
   it('GameStore.toggleLocale() switches cleanly between ru and en', () => {

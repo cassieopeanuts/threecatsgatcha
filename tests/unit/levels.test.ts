@@ -81,8 +81,8 @@ function findInvalidSwap(board: BoardGrid): [CellCoord, CellCoord] {
 }
 
 describe('levels and GameStore progression', () => {
-  it('defines >= 6 curated levels with valid objectives, move limits, and positive rewardSpins', () => {
-    expect(LEVELS.length).toBeGreaterThanOrEqual(6);
+  it('defines 10 curated levels with valid objectives, move limits, and positive rewardSpins', () => {
+    expect(LEVELS.length).toBe(10);
     for (let i = 0; i < LEVELS.length; i++) {
       const lvl = LEVELS[i];
       expect(lvl.id).toBe(i + 1);

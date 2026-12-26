@@ -1,10 +1,12 @@
 import { SimulatedYandexAdsAdapter } from './ads/simulatedYandexAdapter.ts';
 import { CHAR_ASSET_URLS, PAW_ASSET_URLS } from './assets/catAssets.ts';
+import { HOME_ITEM_URLS } from './assets/homeAssets.ts';
+import { sfx } from './audio/sfx.ts';
 import { GAME_CONFIG } from './config.ts';
 import { findValidMoves } from './core/board.ts';
 import { createRng } from './core/rng.ts';
 import type { CellCoord, GameSnapshot, TileKind } from './core/types.ts';
-import { t } from './i18n/index.ts';
+import { t, type TranslationKey } from './i18n/index.ts';
 import {
   BoardScene3D,
   type FlipStateSnapshot,
@@ -14,14 +16,21 @@ import {
 import { GameStore } from './state/gameState.ts';
 import './styles.css';
 import { createAdOverlayPresenter } from './ui/AdOverlayModal.ts';
+import { renderCatDetailModal } from './ui/CatDetailModal.ts';
+import { CatHomeViewController } from './ui/CatHomeView.ts';
 import { renderCollectionView } from './ui/CollectionView.ts';
 import { renderGachaView } from './ui/GachaView.ts';
+import { renderHelpModal } from './ui/HelpModal.ts';
 import {
   renderAbilityDock,
   renderPlayHud,
   renderTopHeader,
 } from './ui/HudView.ts';
 import { renderLevelResultModal } from './ui/LevelResultModal.ts';
+import {
+  type RouletteDebugState,
+  RouletteWheel,
+} from './ui/RouletteWheel.ts';
 
 export interface GameDebugApi {
   getSnapshot(): GameSnapshot;
@@ -32,6 +41,7 @@ export interface GameDebugApi {
   setFastMode(enabled: boolean): void;
   getWebGLMetrics(): WebGLMetrics;
   areTexturesReady(): boolean;
+  getRouletteState(): RouletteDebugState;
 }
 
 declare global {
@@ -58,7 +68,7 @@ const store = new GameStore({
   skipStorage: hasValidSeed || isFresh,
 });
 
-// Build persistent DOM skeleton once so #board-canvas-host and WebGL canvas are never destroyed.
+// Build persistent DOM skeleton once so #board-canvas-host and #roulette-wheel-host are never destroyed.
 appRoot.innerHTML = `
   <div class="app-shell">
     <header id="top-header" class="top-header"></header>
@@ -70,7 +80,14 @@ appRoot.innerHTML = `
         </div>
         <div id="ability-dock" class="ability-dock"></div>
       </section>
-      <section id="tab-gacha" class="tab-panel tab-gacha is-hidden"></section>
+      <section id="tab-gacha" class="tab-panel tab-gacha is-hidden">
+        <div class="tab-scroll-inner gacha-tab-inner">
+          <div id="roulette-wheel-host" class="roulette-wheel-host"></div>
+          <div id="gacha-controls-host" class="gacha-controls-host"></div>
+          <div id="gacha-results-host" class="gacha-results-host"></div>
+        </div>
+      </section>
+      <section id="tab-home" class="tab-panel tab-home is-hidden"></section>
       <section id="tab-collection" class="tab-panel tab-collection is-hidden"></section>
     </main>
     <nav id="bottom-nav" class="bottom-nav" aria-label="Navigation">
@@ -86,6 +103,12 @@ appRoot.innerHTML = `
         </span>
         <span class="nav-label"></span>
       </button>
+      <button type="button" class="nav-btn" data-testid="nav-home" data-tab="home">
+        <span class="nav-icon" aria-hidden="true">
+          <img class="nav-icon-img" src="${HOME_ITEM_URLS.furn_wicker_basket}" alt="" />
+        </span>
+        <span class="nav-label"></span>
+      </button>
       <button type="button" class="nav-btn" data-testid="nav-collection" data-tab="collection">
         <span class="nav-icon nav-icon--portrait" aria-hidden="true">
           <img class="nav-icon-img nav-icon-img--portrait" src="${CHAR_ASSET_URLS.mint}" alt="" />
@@ -96,6 +119,8 @@ appRoot.innerHTML = `
     <div id="modal-root">
       <div id="level-result-root"></div>
       <div id="ad-modal-root"></div>
+      <div id="cat-detail-root"></div>
+      <div id="help-modal-root"></div>
     </div>
     <div id="toast-root" class="toast-root" aria-live="polite"></div>
   </div>
@@ -107,10 +132,16 @@ const playHudEl = appRoot.querySelector<HTMLElement>('#play-hud')!;
 const boardCanvasHostEl = appRoot.querySelector<HTMLElement>('#board-canvas-host')!;
 const abilityDockEl = appRoot.querySelector<HTMLElement>('#ability-dock')!;
 const tabGachaEl = appRoot.querySelector<HTMLElement>('#tab-gacha')!;
+const rouletteWheelHostEl = appRoot.querySelector<HTMLElement>('#roulette-wheel-host')!;
+const gachaControlsHostEl = appRoot.querySelector<HTMLElement>('#gacha-controls-host')!;
+const gachaResultsHostEl = appRoot.querySelector<HTMLElement>('#gacha-results-host')!;
+const tabHomeEl = appRoot.querySelector<HTMLElement>('#tab-home')!;
 const tabCollectionEl = appRoot.querySelector<HTMLElement>('#tab-collection')!;
 const bottomNavEl = appRoot.querySelector<HTMLElement>('#bottom-nav')!;
 const levelResultRootEl = appRoot.querySelector<HTMLElement>('#level-result-root')!;
 const adModalRootEl = appRoot.querySelector<HTMLElement>('#ad-modal-root')!;
+const catDetailRootEl = appRoot.querySelector<HTMLElement>('#cat-detail-root')!;
+const helpModalRootEl = appRoot.querySelector<HTMLElement>('#help-modal-root')!;
 const toastRootEl = appRoot.querySelector<HTMLElement>('#toast-root')!;
 
 const adAdapter = new SimulatedYandexAdsAdapter({
@@ -173,18 +204,53 @@ async function handleWatchAdForExtraMoves(): Promise<void> {
 }
 
 const initialSnapshot = store.getSnapshot();
+let idleHintTimerId: number | null = null;
+const IDLE_HINT_DELAY_MS = 4500;
+
+function clearIdleHintTimer(): void {
+  if (idleHintTimerId !== null) {
+    window.clearTimeout(idleHintTimerId);
+    idleHintTimerId = null;
+  }
+}
+
+function showBoardHint(): void {
+  const snap = store.getSnapshot();
+  if (snap.activeTab !== 'play' || snap.level.status !== 'playing') return;
+  const moves = findValidMoves(snap.board, GAME_CONFIG.board.minMatch);
+  if (moves.length > 0) {
+    boardScene.setHintPair(moves[0]);
+  }
+}
+
+function scheduleIdleHint(): void {
+  clearIdleHintTimer();
+  const snap = store.getSnapshot();
+  if (snap.activeTab !== 'play' || snap.level.status !== 'playing') {
+    return;
+  }
+  idleHintTimerId = window.setTimeout(() => {
+    idleHintTimerId = null;
+    showBoardHint();
+  }, IDLE_HINT_DELAY_MS);
+}
+
 const boardScene = new BoardScene3D({
   container: boardCanvasHostEl,
   rows: initialSnapshot.board.length || GAME_CONFIG.board.rows,
   cols: initialSnapshot.board[0]?.length || GAME_CONFIG.board.cols,
   onSwapAttempt: (a, b) => {
+    clearIdleHintTimer();
     if (store.getSnapshot().level.status !== 'playing') return;
     const result = store.attemptSwap(a, b);
     if (!result.valid) {
+      sfx.playInvalidSwap();
       boardScene.playInvalidSwap(a, b);
     }
+    scheduleIdleHint();
   },
   onTapCell: (coord) => {
+    clearIdleHintTimer();
     const snap = store.getSnapshot();
     if (snap.level.status !== 'playing') return;
     const prev = snap.selected;
@@ -194,8 +260,111 @@ const boardScene = new BoardScene3D({
       prev &&
       Math.abs(prev.row - coord.row) + Math.abs(prev.col - coord.col) === 1
     ) {
+      sfx.playInvalidSwap();
       boardScene.playInvalidSwap(prev, coord);
+    } else if (!swapped) {
+      sfx.playTap();
     }
+    scheduleIdleHint();
+  },
+  onAnimationIdle: () => {
+    scheduleIdleHint();
+  },
+});
+
+const catHomeController = new CatHomeViewController();
+let openLoreCatId: string | null = null;
+let isHelpOpen = false;
+let petToastIndex = 0;
+const PET_TOAST_KEYS: readonly TranslationKey[] = [
+  'home.petToast.1',
+  'home.petToast.2',
+  'home.petToast.3',
+  'home.petToast.4',
+  'home.petToast.5',
+  'home.petToast.6',
+];
+
+function renderOverlays(state: GameSnapshot): void {
+  renderCatDetailModal(catDetailRootEl, openLoreCatId, state, {
+    onClose: () => {
+      openLoreCatId = null;
+      renderOverlays(store.getSnapshot());
+    },
+    onFlipPaw: () => {
+      sfx.playTap();
+    },
+  });
+
+  renderHelpModal(helpModalRootEl, isHelpOpen, state.locale, sfx.isMuted(), {
+    onClose: () => {
+      isHelpOpen = false;
+      renderOverlays(store.getSnapshot());
+    },
+    onToggleSound: () => {
+      sfx.toggleMuted();
+      renderOverlays(store.getSnapshot());
+    },
+  });
+}
+
+function buildHomeBonusToast(state: GameSnapshot): string {
+  const { locale, homeBonuses } = state;
+  const parts: string[] = [];
+  if (homeBonuses.extraMoves > 0) {
+    parts.push(t(locale, 'home.bonusMoves', { count: homeBonuses.extraMoves }));
+  }
+  if (homeBonuses.scoreMultiplierPct > 0) {
+    parts.push(t(locale, 'home.bonusScore', { pct: homeBonuses.scoreMultiplierPct }));
+  }
+  if (homeBonuses.coinBonusPct > 0) {
+    parts.push(t(locale, 'home.bonusCoins', { pct: homeBonuses.coinBonusPct }));
+  }
+  if (homeBonuses.startingCharge > 0) {
+    parts.push(t(locale, 'home.bonusCharge', { count: homeBonuses.startingCharge }));
+  }
+  if (homeBonuses.gachaDiscountPct > 0) {
+    parts.push(t(locale, 'home.bonusDiscount', { pct: homeBonuses.gachaDiscountPct }));
+  }
+  return t(locale, 'hud.homeBonusDetail', { summary: parts.join(' · ') });
+}
+
+function renderGachaSection(state: GameSnapshot): void {
+  renderGachaView(
+    {
+      controlsHost: gachaControlsHostEl,
+      resultsHost: gachaResultsHostEl,
+    },
+    state,
+    rouletteWheel.isSpinning(),
+    {
+      onWatchAdForSpin: () => {
+        void handleWatchAdForSpin();
+      },
+      onBuySpinWithCoins: () => {
+        store.buySpinWithCoins(1);
+      },
+      onPull: (count) => {
+        if (rouletteWheel.isSpinning()) return;
+        store.pull(count);
+      },
+      onGoToHome: () => {
+        store.setActiveTab('home');
+      },
+    },
+  );
+}
+
+const rouletteWheel = new RouletteWheel(rouletteWheelHostEl, {
+  locale: initialSnapshot.locale,
+  fastMode: isFastMode,
+  onSliceTick: () => {
+    sfx.playRouletteTick();
+  },
+  onSpinSettled: (spin) => {
+    const landedRarity = spin.slices[spin.targetIndex]?.rarity ?? 'common';
+    sfx.playReveal(landedRarity);
+    renderGachaSection(store.getSnapshot());
   },
 });
 
@@ -211,16 +380,20 @@ bottomNavEl
   });
 
 let lastBoardMutationSeq = -1;
+let lastWheelSpinId = 0;
 let lastActiveTab: GameSnapshot['activeTab'] | null = null;
 let previousLevelStatus: GameSnapshot['level']['status'] =
   initialSnapshot.level.status;
 let previousClearedIds = [...initialSnapshot.clearedLevelIds];
+let previousCoins = initialSnapshot.coins;
 let rewardGrantedThisWin = false;
+let coinsEarnedThisWin = 0;
 
 function renderBottomNav(state: GameSnapshot): void {
   const labelMap: Record<GameSnapshot['activeTab'], string> = {
     play: t(state.locale, 'nav.play'),
     gacha: t(state.locale, 'nav.gacha'),
+    home: t(state.locale, 'nav.home'),
     collection: t(state.locale, 'nav.collection'),
   };
 
@@ -248,25 +421,60 @@ function render(state: GameSnapshot): void {
     document.title = localizedTitle;
   }
 
-  // Track whether the current win awarded first-clear spins
+  rouletteWheel.setLocale(state.locale);
+
+  // Track whether the current win awarded first-clear spins & coins
   if (state.level.status === 'playing') {
     rewardGrantedThisWin = false;
+    coinsEarnedThisWin = 0;
   } else if (
     state.level.status === 'won' &&
     previousLevelStatus !== 'won'
   ) {
     rewardGrantedThisWin = !previousClearedIds.includes(state.level.levelId);
+    coinsEarnedThisWin = Math.max(0, state.coins - previousCoins);
+    sfx.playLevelWin();
+  } else if (
+    state.level.status === 'lost' &&
+    previousLevelStatus !== 'lost'
+  ) {
+    sfx.playLevelLose();
   }
   previousLevelStatus = state.level.status;
   previousClearedIds = [...state.clearedLevelIds];
+  previousCoins = state.coins;
 
-  // Toggle tab visibility without destroying WebGL canvas
+  // Settle any active roulette spin immediately when leaving tab-gacha
+  const leavingGacha =
+    lastActiveTab === 'gacha' && state.activeTab !== 'gacha';
+  if (leavingGacha && rouletteWheel.isSpinning()) {
+    rouletteWheel.settleImmediate();
+  }
+
+  // Trigger roulette spin when a new spinId arrives
+  if (state.lastWheelSpin === null) {
+    if (lastWheelSpinId !== 0) {
+      lastWheelSpinId = 0;
+      rouletteWheel.showIdle();
+    }
+  } else if (state.lastWheelSpin.spinId !== lastWheelSpinId) {
+    lastWheelSpinId = state.lastWheelSpin.spinId;
+    rouletteWheel.spinTo(state.lastWheelSpin);
+    if (state.activeTab !== 'gacha') {
+      rouletteWheel.settleImmediate();
+    }
+  }
+
+  // Toggle tab visibility without destroying WebGL canvas or RouletteWheel
   const returningToPlay =
-    state.activeTab === 'play' && lastActiveTab !== null && lastActiveTab !== 'play';
+    state.activeTab === 'play' &&
+    lastActiveTab !== null &&
+    lastActiveTab !== 'play';
   lastActiveTab = state.activeTab;
 
   tabPlayEl.classList.toggle('is-hidden', state.activeTab !== 'play');
   tabGachaEl.classList.toggle('is-hidden', state.activeTab !== 'gacha');
+  tabHomeEl.classList.toggle('is-hidden', state.activeTab !== 'home');
   tabCollectionEl.classList.toggle(
     'is-hidden',
     state.activeTab !== 'collection',
@@ -290,6 +498,11 @@ function render(state: GameSnapshot): void {
         : undefined;
 
     boardScene.syncGrid(state.board, steps);
+    if (steps && steps.length > 0) {
+      const totalCleared = steps.reduce((acc, s) => acc + s.clearedCount, 0);
+      sfx.playMatch(steps.length, totalCleared);
+    }
+    scheduleIdleHint();
   }
 
   boardScene.setSelected(state.selected);
@@ -299,31 +512,75 @@ function render(state: GameSnapshot): void {
     onSelectLevel: (levelId) => store.startLevel(levelId),
     onToggleLocale: () => store.toggleLocale(),
     onGoToGacha: () => store.setActiveTab('gacha'),
+    onGoToHome: () => store.setActiveTab('home'),
   });
 
   renderPlayHud(playHudEl, state, {
-    onShuffle: () => store.shuffleCurrentBoard(),
-    onRestart: () => store.retryLevel(),
+    onShuffle: () => {
+      sfx.playTap();
+      store.shuffleCurrentBoard();
+    },
+    onRestart: () => {
+      sfx.playTap();
+      store.retryLevel();
+    },
+    onHint: () => {
+      sfx.playTap();
+      showBoardHint();
+    },
+    onOpenHelp: () => {
+      sfx.playTap();
+      isHelpOpen = true;
+      renderOverlays(store.getSnapshot());
+    },
+    onShowHomeBonusInfo: () => {
+      sfx.playTap();
+      showToast(buildHomeBonusToast(store.getSnapshot()));
+    },
   });
 
   renderAbilityDock(abilityDockEl, state, {
     onActivateAbility: (catId) => {
-      store.activateCatAbility(catId);
+      if (store.activateCatAbility(catId)) {
+        sfx.playSkill();
+      }
     },
     onOpenCollection: () => store.setActiveTab('collection'),
   });
 
   if (state.activeTab === 'gacha') {
     const prevScroll = tabGachaEl.scrollTop;
-    renderGachaView(tabGachaEl, state, {
-      onWatchAdForSpin: () => {
-        void handleWatchAdForSpin();
-      },
-      onPull: (count) => {
-        store.pull(count);
-      },
-    });
+    renderGachaSection(state);
     tabGachaEl.scrollTop = prevScroll;
+  }
+
+  if (state.activeTab === 'home') {
+    const prevScroll = tabHomeEl.scrollTop;
+    catHomeController.render(tabHomeEl, state, {
+      onEquipHome: (homeId) => {
+        if (store.equipHome(homeId)) sfx.playPlaceItem();
+      },
+      onPlaceItem: (slotId, itemId) => {
+        if (store.placeHomeItem(slotId, itemId)) sfx.playPlaceItem();
+      },
+      onRemoveItem: (slotId) => {
+        if (store.removeHomeItem(slotId)) sfx.playTap();
+      },
+      onMoveItem: (fromSlotId, toSlotId) => {
+        if (store.moveHomeItem(fromSlotId, toSlotId)) sfx.playPlaceItem();
+      },
+      onSetResidentCats: (catIds) => {
+        if (store.setResidentCats(catIds)) sfx.playTap();
+      },
+      onPetCat: () => {
+        sfx.playPetCat();
+        const key = PET_TOAST_KEYS[petToastIndex % PET_TOAST_KEYS.length];
+        petToastIndex++;
+        showToast(t(store.getSnapshot().locale, key));
+      },
+      onGoToGacha: () => store.setActiveTab('gacha'),
+    });
+    tabHomeEl.scrollTop = prevScroll;
   }
 
   if (state.activeTab === 'collection') {
@@ -337,7 +594,12 @@ function render(state: GameSnapshot): void {
         }
       },
       onUpgrade: (catId) => {
-        store.upgradeCat(catId);
+        if (store.upgradeCat(catId)) sfx.playSkill();
+      },
+      onOpenLore: (catId) => {
+        sfx.playTap();
+        openLoreCatId = catId;
+        renderOverlays(store.getSnapshot());
       },
     });
     tabCollectionEl.scrollTop = prevScroll;
@@ -362,7 +624,10 @@ function render(state: GameSnapshot): void {
         void handleWatchAdForExtraMoves();
       },
     },
+    coinsEarnedThisWin,
   );
+
+  renderOverlays(state);
 }
 
 store.subscribe(render);
@@ -378,9 +643,13 @@ window.__GAME_DEBUG__ = {
     boardScene.getTileScreenRect(row, col),
   getFlipState: (): FlipStateSnapshot => boardScene.getFlipState(),
   setFlipHold: (holdAtPi: boolean) => boardScene.setFlipHold(holdAtPi),
-  setFastMode: (enabled: boolean) => adAdapter.setFastMode(enabled),
+  setFastMode: (enabled: boolean) => {
+    adAdapter.setFastMode(enabled);
+    rouletteWheel.setFastMode(enabled);
+  },
   getWebGLMetrics: () => boardScene.getWebGLMetrics(),
   areTexturesReady: () => boardScene.areTexturesReady(),
+  getRouletteState: () => rouletteWheel.getState(),
 };
 
 export type { TileKind };

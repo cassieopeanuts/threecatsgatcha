@@ -16,6 +16,22 @@ import plumPawFrontUrl from './cats/plum_paw_front.webp';
 import plumPawBackUrl from './cats/plum_paw_back.webp';
 import plumCharUrl from './cats/plum_char.webp';
 
+import catHoneyCharUrl from './cats/cat_honey_char.webp';
+import catMatchaCharUrl from './cats/cat_matcha_char.webp';
+import catSorbetCharUrl from './cats/cat_sorbet_char.webp';
+import catBreezeCharUrl from './cats/cat_breeze_char.webp';
+import catPepperCharUrl from './cats/cat_pepper_char.webp';
+import catCitrusCharUrl from './cats/cat_citrus_char.webp';
+import catBasilCharUrl from './cats/cat_basil_char.webp';
+import catMacaronCharUrl from './cats/cat_macaron_char.webp';
+import catFjordCharUrl from './cats/cat_fjord_char.webp';
+import catCroissantCharUrl from './cats/cat_croissant_char.webp';
+import catBambooCharUrl from './cats/cat_bamboo_char.webp';
+import catLycheeCharUrl from './cats/cat_lychee_char.webp';
+import catGlacierCharUrl from './cats/cat_glacier_char.webp';
+import catAuroraCharUrl from './cats/cat_aurora_char.webp';
+import catAmethystCharUrl from './cats/cat_amethyst_char.webp';
+
 export interface PawAssetPair {
   front: string;
   back: string;
@@ -47,6 +63,38 @@ export const CHAR_ASSET_URLS: Record<TileKind, string> = {
   berry: berryCharUrl,
   sky: skyCharUrl,
   plum: plumCharUrl,
+};
+
+export const CAT_CHAR_URLS: Record<string, string> = {
+  // Original 12 cats (mapped to the 5 element portraits)
+  cat_tabby: sunCharUrl,
+  cat_mint: mintCharUrl,
+  cat_berry: berryCharUrl,
+  cat_sky: skyCharUrl,
+  cat_plum: plumCharUrl,
+  cat_calico: sunCharUrl,
+  cat_sage: mintCharUrl,
+  cat_mochi: berryCharUrl,
+  cat_comet: skyCharUrl,
+  cat_velvet: plumCharUrl,
+  cat_sol: sunCharUrl,
+  cat_nebula: plumCharUrl,
+  // 15 new cats with unique portraits
+  cat_honey: catHoneyCharUrl,
+  cat_matcha: catMatchaCharUrl,
+  cat_sorbet: catSorbetCharUrl,
+  cat_breeze: catBreezeCharUrl,
+  cat_pepper: catPepperCharUrl,
+  cat_citrus: catCitrusCharUrl,
+  cat_basil: catBasilCharUrl,
+  cat_macaron: catMacaronCharUrl,
+  cat_fjord: catFjordCharUrl,
+  cat_croissant: catCroissantCharUrl,
+  cat_bamboo: catBambooCharUrl,
+  cat_lychee: catLycheeCharUrl,
+  cat_glacier: catGlacierCharUrl,
+  cat_aurora: catAuroraCharUrl,
+  cat_amethyst: catAmethystCharUrl,
 };
 
 /**
@@ -151,10 +199,14 @@ export const PAW_CONTOURS: Record<TileKind, Array<[number, number]>> = {
 export function getCatAssets(catOrKind: TileKind | CatDefinition): CatAssetSet {
   const element: TileKind =
     typeof catOrKind === 'string' ? catOrKind : catOrKind.element;
+  const characterUrl =
+    typeof catOrKind === 'string'
+      ? CHAR_ASSET_URLS[element]
+      : (CAT_CHAR_URLS[catOrKind.id] ?? CHAR_ASSET_URLS[element]);
   return {
     element,
     pawFrontUrl: PAW_ASSET_URLS[element].front,
     pawBackUrl: PAW_ASSET_URLS[element].back,
-    characterUrl: CHAR_ASSET_URLS[element],
+    characterUrl,
   };
 }

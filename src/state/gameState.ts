@@ -23,16 +23,40 @@ import type {
   LevelDefinition,
   LevelState,
   OwnedCat,
+  OwnedHome,
+  OwnedHomeItem,
   PullEntry,
+  RoomSlotId,
   SwapResult,
   TileKind,
+  WheelSpinResult,
 } from '../core/types.ts';
 import {
   aggregateEquippedPassives,
   resolveActiveSkillEffect,
 } from '../gacha/abilities.ts';
-import { CAT_BY_ID, CAT_CATALOG, STANDARD_BANNER } from '../gacha/catalog.ts';
-import { performPulls, upgradeOwnedCat } from '../gacha/roller.ts';
+import {
+  CAT_BY_ID,
+  CAT_CATALOG,
+  STANDARD_BANNER,
+  UNIFIED_ROULETTE_POOL,
+} from '../gacha/catalog.ts';
+import {
+  buildRouletteSlices,
+  performPulls,
+  selectFeaturedPullEntry,
+  upgradeOwnedCat,
+} from '../gacha/roller.ts';
+import {
+  computeCatHomeBonuses,
+  getEffectiveSpinCoinCost,
+} from '../home/bonuses.ts';
+import {
+  FURNISHING_BY_ID,
+  HOME_BY_ID,
+  STARTER_HOME_ID,
+} from '../home/catalog.ts';
+import { ROOM_SLOT_BY_ID } from '../home/room.ts';
 import { detectInitialLocale, type Locale } from '../i18n/index.ts';
 
 type Listener = (snapshot: GameSnapshot) => void;
@@ -44,16 +68,22 @@ export interface GameStoreOptions {
 }
 
 interface PersistedSaveData {
-  version: 2;
+  version: 2 | 3;
   locale: Locale;
   highestUnlockedLevel: number;
   clearedLevelIds: number[];
   spins: number;
+  coins?: number;
   pity: GameSnapshot['pity'];
   collection: Record<string, OwnedCat>;
   pawProgress: Record<string, number>;
   equippedCatIds: string[];
   currentLevelId: number;
+  unlockedHomes?: Record<string, OwnedHome>;
+  equippedHomeId?: string;
+  ownedHomeItems?: Record<string, OwnedHomeItem>;
+  placedItems?: Partial<Record<RoomSlotId, string>>;
+  residentCatIds?: string[];
 }
 
 function shouldSkipStorageFromUrl(): boolean {
@@ -96,6 +126,23 @@ function createStarterCollection(): Record<string, OwnedCat> {
   };
 }
 
+function createStarterHomes(): Record<string, OwnedHome> {
+  return {
+    [STARTER_HOME_ID]: {
+      id: STARTER_HOME_ID,
+      tier: 1,
+    },
+  };
+}
+
+function clampItemTier(tier: unknown): number {
+  if (typeof tier !== 'number' || !Number.isFinite(tier)) return 1;
+  return Math.max(
+    1,
+    Math.min(GAME_CONFIG.economy.maxItemTier, Math.trunc(tier)),
+  );
+}
+
 function getBoardOptionsForLevel(level: LevelDefinition): BoardOptions {
   return {
     rows: level.rows,
@@ -105,11 +152,26 @@ function getBoardOptionsForLevel(level: LevelDefinition): BoardOptions {
   };
 }
 
+function buildInitialAbilityCharges(
+  equippedCatIds: readonly string[],
+  startingCharge: number,
+): Record<string, number> {
+  const charges: Record<string, number> = {};
+  const clampedStart = Math.max(0, Math.trunc(startingCharge));
+  for (const catId of equippedCatIds) {
+    const cat = CAT_BY_ID.get(catId);
+    const cap = cat ? cat.ability.active.chargeCost : clampedStart;
+    charges[catId] = Math.min(cap, clampedStart);
+  }
+  return charges;
+}
+
 export class GameStore {
   private state: GameSnapshot;
   private readonly listeners = new Set<Listener>();
   private readonly rng: Rng;
   private readonly skipStorage: boolean;
+  private wheelSpinSeq = 0;
 
   constructor(options: GameStoreOptions | Rng = {}) {
     // Support passing either GameStoreOptions or a bare Rng for ergonomics
@@ -123,13 +185,30 @@ export class GameStore {
     const locale = resolvedOptions.initialLocale ?? detectInitialLocale();
     const collection = createStarterCollection();
     const equippedCatIds = ['cat_tabby'];
+    const unlockedHomes = createStarterHomes();
+    const equippedHomeId = STARTER_HOME_ID;
+    const ownedHomeItems: Record<string, OwnedHomeItem> = {};
+    const placedItems: Partial<Record<RoomSlotId, string>> = {};
+    const residentCatIds = ['cat_tabby'];
+
+    const homeBonuses = computeCatHomeBonuses({
+      collection,
+      unlockedHomes,
+      equippedHomeId,
+      ownedHomeItems,
+      placedItems,
+    });
+
     const levelDef = getLevelById(1);
     const passives = aggregateEquippedPassives(
       equippedCatIds,
       collection,
       CAT_BY_ID,
     );
-    const levelState = createInitialLevelState(levelDef, passives.bonusMoves);
+    const levelState = createInitialLevelState(
+      levelDef,
+      passives.bonusMoves + homeBonuses.extraMoves,
+    );
     const board = createInitialPlayableBoard(
       getBoardOptionsForLevel(levelDef),
       this.rng,
@@ -146,12 +225,23 @@ export class GameStore {
       clearedLevelIds: [],
       usedExtraMovesAd: false,
       spins: 0,
+      coins: GAME_CONFIG.economy.startingCoins,
       pity: { sinceSR: 0, sinceSSR: 0, totalPulls: 0 },
       collection,
       pawProgress: createInitialPawProgress(),
       equippedCatIds,
-      abilityCharges: { cat_tabby: 0 },
+      abilityCharges: buildInitialAbilityCharges(
+        equippedCatIds,
+        homeBonuses.startingCharge,
+      ),
+      unlockedHomes,
+      equippedHomeId,
+      ownedHomeItems,
+      placedItems,
+      residentCatIds,
+      homeBonuses,
       lastPulls: [],
+      lastWheelSpin: null,
       newlyUnlockedCatIds: [],
       lastSwapResult: null,
       lastCombo: 0,
@@ -215,21 +305,25 @@ export class GameStore {
     }
 
     const levelDef = getLevelById(levelId);
+    const homeBonuses = computeCatHomeBonuses(this.state);
     const passives = aggregateEquippedPassives(
       this.state.equippedCatIds,
       this.state.collection,
       CAT_BY_ID,
     );
-    const levelState = createInitialLevelState(levelDef, passives.bonusMoves);
+    const levelState = createInitialLevelState(
+      levelDef,
+      passives.bonusMoves + homeBonuses.extraMoves,
+    );
     const board = createInitialPlayableBoard(
       getBoardOptionsForLevel(levelDef),
       this.rng,
     );
 
-    const abilityCharges: Record<string, number> = {};
-    for (const catId of this.state.equippedCatIds) {
-      abilityCharges[catId] = 0;
-    }
+    const abilityCharges = buildInitialAbilityCharges(
+      this.state.equippedCatIds,
+      homeBonuses.startingCharge,
+    );
 
     this.state = {
       ...this.state,
@@ -239,6 +333,7 @@ export class GameStore {
       level: levelState,
       usedExtraMovesAd: false,
       abilityCharges,
+      homeBonuses,
       lastSwapResult: null,
       lastCombo: 0,
       lastCleared: 0,
@@ -391,6 +486,10 @@ export class GameStore {
   ): void {
     const levelDef = getLevelById(this.state.level.levelId);
     const options = getBoardOptionsForLevel(levelDef);
+    const homeBonuses = computeCatHomeBonuses(this.state);
+    const homeScoreMult = 1 + homeBonuses.scoreMultiplierPct / 100;
+    const homeCoinMult = 1 + homeBonuses.coinBonusPct / 100;
+
     const passives = aggregateEquippedPassives(
       this.state.equippedCatIds,
       this.state.collection,
@@ -415,19 +514,22 @@ export class GameStore {
     }
 
     let rawScore = 0;
+    let clearedTileCount = 0;
 
     for (const step of initialResult.steps) {
       const comboMultiplier =
         1 + (step.comboIndex - 1) * GAME_CONFIG.rewards.comboMultiplierStep;
 
       for (const cleared of step.clearedTiles) {
+        clearedTileCount++;
         const kind = cleared.tile.kind;
         const elementBoost = passives.elementScoreBoosts[kind] ?? 0;
         rawScore +=
           GAME_CONFIG.rewards.scorePerTile *
           comboMultiplier *
           passives.scoreMultiplier *
-          (1 + elementBoost);
+          (1 + elementBoost) *
+          homeScoreMult;
 
         const pawYield = 1 + (passives.pawYieldBoostByKind[kind] ?? 0);
         collectedByKind[kind] = (collectedByKind[kind] ?? 0) + pawYield;
@@ -453,8 +555,15 @@ export class GameStore {
     }
 
     const newlyUnlocked = [...this.state.newlyUnlockedCatIds];
+    const residentCatIds = [...this.state.residentCatIds];
+    let unlockedAnyCat = false;
+
     for (const cat of CAT_CATALOG) {
-      if (!collection[cat.id] && (pawProgress[cat.id] ?? 0) >= cat.pawUnlockTarget) {
+      if (
+        !collection[cat.id] &&
+        (pawProgress[cat.id] ?? 0) >= cat.pawUnlockTarget
+      ) {
+        unlockedAnyCat = true;
         collection[cat.id] = {
           id: cat.id,
           count: 1,
@@ -464,6 +573,12 @@ export class GameStore {
         };
         if (!newlyUnlocked.includes(cat.id)) {
           newlyUnlocked.push(cat.id);
+        }
+        if (
+          residentCatIds.length < GAME_CONFIG.economy.maxResidentCats &&
+          !residentCatIds.includes(cat.id)
+        ) {
+          residentCatIds.push(cat.id);
         }
       }
     }
@@ -486,6 +601,8 @@ export class GameStore {
     };
     nextLevelState.status = evaluateLevelStatus(levelDef, nextLevelState);
 
+    let rawCoins =
+      clearedTileCount * GAME_CONFIG.economy.coinsPerClearedTile * homeCoinMult;
     let spins = this.state.spins;
     let highestUnlockedLevel = this.state.highestUnlockedLevel;
     let clearedLevelIds = this.state.clearedLevelIds;
@@ -498,8 +615,16 @@ export class GameStore {
       if (!clearedLevelIds.includes(levelDef.id)) {
         spins += levelDef.rewardSpins;
         clearedLevelIds = [...clearedLevelIds, levelDef.id];
+        rawCoins +=
+          levelDef.rewardSpins *
+          GAME_CONFIG.economy.levelFirstClearCoinMultiplier *
+          homeCoinMult;
+      } else {
+        rawCoins += GAME_CONFIG.economy.levelRepeatWinCoins * homeCoinMult;
       }
     }
+
+    const coinsEarned = Math.round(rawCoins);
 
     let finalBoard: BoardGrid = initialResult.board;
     if (
@@ -514,6 +639,16 @@ export class GameStore {
       board: finalBoard,
     };
 
+    const nextHomeBonuses = unlockedAnyCat
+      ? computeCatHomeBonuses({
+          collection,
+          unlockedHomes: this.state.unlockedHomes,
+          equippedHomeId: this.state.equippedHomeId,
+          ownedHomeItems: this.state.ownedHomeItems,
+          placedItems: this.state.placedItems,
+        })
+      : homeBonuses;
+
     this.state = {
       ...this.state,
       board: finalBoard,
@@ -523,9 +658,12 @@ export class GameStore {
       highestUnlockedLevel,
       clearedLevelIds,
       spins,
+      coins: this.state.coins + coinsEarned,
       collection,
       pawProgress,
       abilityCharges,
+      residentCatIds,
+      homeBonuses: nextHomeBonuses,
       newlyUnlockedCatIds: newlyUnlocked,
       lastSwapResult: finalResult,
       lastCombo: finalResult.steps.length,
@@ -613,12 +751,22 @@ export class GameStore {
     const upgraded = upgradeOwnedCat(owned);
     if (!upgraded) return false;
 
+    const nextCollection = {
+      ...this.state.collection,
+      [catId]: upgraded,
+    };
+    const homeBonuses = computeCatHomeBonuses({
+      collection: nextCollection,
+      unlockedHomes: this.state.unlockedHomes,
+      equippedHomeId: this.state.equippedHomeId,
+      ownedHomeItems: this.state.ownedHomeItems,
+      placedItems: this.state.placedItems,
+    });
+
     this.state = {
       ...this.state,
-      collection: {
-        ...this.state.collection,
-        [catId]: upgraded,
-      },
+      collection: nextCollection,
+      homeBonuses,
     };
     this.persist();
     this.emit();
@@ -684,6 +832,171 @@ export class GameStore {
     return result;
   }
 
+  public buySpinWithCoins(count = 1): boolean {
+    if (!Number.isInteger(count) || count < 1) {
+      return false;
+    }
+    const homeBonuses = computeCatHomeBonuses(this.state);
+    const unitCost = getEffectiveSpinCoinCost(homeBonuses.gachaDiscountPct);
+    const totalCost = count * unitCost;
+    if (this.state.coins < totalCost) {
+      return false;
+    }
+    this.state = {
+      ...this.state,
+      coins: this.state.coins - totalCost,
+      spins: this.state.spins + count,
+      homeBonuses,
+    };
+    this.persist();
+    this.emit();
+    return true;
+  }
+
+  public equipHome(homeId: string): boolean {
+    if (!HOME_BY_ID.has(homeId) || !this.state.unlockedHomes[homeId]) {
+      return false;
+    }
+    const homeBonuses = computeCatHomeBonuses({
+      collection: this.state.collection,
+      unlockedHomes: this.state.unlockedHomes,
+      equippedHomeId: homeId,
+      ownedHomeItems: this.state.ownedHomeItems,
+      placedItems: this.state.placedItems,
+    });
+    this.state = {
+      ...this.state,
+      equippedHomeId: homeId,
+      homeBonuses,
+    };
+    this.persist();
+    this.emit();
+    return true;
+  }
+
+  public placeHomeItem(slotId: RoomSlotId, itemId: string): boolean {
+    const slotSpec = ROOM_SLOT_BY_ID.get(slotId);
+    const itemDef = FURNISHING_BY_ID.get(itemId);
+    if (!slotSpec || !itemDef || !this.state.ownedHomeItems[itemId]) {
+      return false;
+    }
+    if (itemDef.kind !== slotSpec.category) {
+      return false;
+    }
+
+    const nextPlaced: Partial<Record<RoomSlotId, string>> = {};
+    for (const [key, existingId] of Object.entries(this.state.placedItems)) {
+      if (existingId && existingId !== itemId && key !== slotId) {
+        nextPlaced[key as RoomSlotId] = existingId;
+      }
+    }
+    nextPlaced[slotId] = itemId;
+
+    const homeBonuses = computeCatHomeBonuses({
+      collection: this.state.collection,
+      unlockedHomes: this.state.unlockedHomes,
+      equippedHomeId: this.state.equippedHomeId,
+      ownedHomeItems: this.state.ownedHomeItems,
+      placedItems: nextPlaced,
+    });
+
+    this.state = {
+      ...this.state,
+      placedItems: nextPlaced,
+      homeBonuses,
+    };
+    this.persist();
+    this.emit();
+    return true;
+  }
+
+  public removeHomeItem(slotId: RoomSlotId): boolean {
+    if (!this.state.placedItems[slotId]) {
+      return false;
+    }
+    const nextPlaced: Partial<Record<RoomSlotId, string>> = {
+      ...this.state.placedItems,
+    };
+    delete nextPlaced[slotId];
+
+    const homeBonuses = computeCatHomeBonuses({
+      collection: this.state.collection,
+      unlockedHomes: this.state.unlockedHomes,
+      equippedHomeId: this.state.equippedHomeId,
+      ownedHomeItems: this.state.ownedHomeItems,
+      placedItems: nextPlaced,
+    });
+
+    this.state = {
+      ...this.state,
+      placedItems: nextPlaced,
+      homeBonuses,
+    };
+    this.persist();
+    this.emit();
+    return true;
+  }
+
+  public moveHomeItem(fromSlotId: RoomSlotId, toSlotId: RoomSlotId): boolean {
+    if (fromSlotId === toSlotId) return false;
+    const fromSpec = ROOM_SLOT_BY_ID.get(fromSlotId);
+    const toSpec = ROOM_SLOT_BY_ID.get(toSlotId);
+    if (!fromSpec || !toSpec || fromSpec.category !== toSpec.category) {
+      return false;
+    }
+    const fromItemId = this.state.placedItems[fromSlotId];
+    if (!fromItemId) {
+      return false;
+    }
+
+    const toItemId = this.state.placedItems[toSlotId];
+    const nextPlaced: Partial<Record<RoomSlotId, string>> = {
+      ...this.state.placedItems,
+      [toSlotId]: fromItemId,
+    };
+    if (toItemId) {
+      nextPlaced[fromSlotId] = toItemId;
+    } else {
+      delete nextPlaced[fromSlotId];
+    }
+
+    const homeBonuses = computeCatHomeBonuses({
+      collection: this.state.collection,
+      unlockedHomes: this.state.unlockedHomes,
+      equippedHomeId: this.state.equippedHomeId,
+      ownedHomeItems: this.state.ownedHomeItems,
+      placedItems: nextPlaced,
+    });
+
+    this.state = {
+      ...this.state,
+      placedItems: nextPlaced,
+      homeBonuses,
+    };
+    this.persist();
+    this.emit();
+    return true;
+  }
+
+  public setResidentCats(catIds: string[]): boolean {
+    const sanitized = Array.from(
+      new Set(
+        catIds.filter(
+          (id): id is string =>
+            typeof id === 'string' && Boolean(this.state.collection[id]),
+        ),
+      ),
+    ).slice(0, GAME_CONFIG.economy.maxResidentCats);
+
+    this.state = {
+      ...this.state,
+      residentCatIds: sanitized,
+    };
+    this.persist();
+    this.emit();
+    return true;
+  }
+
   public pull(count: 1 | 10): PullEntry[] | null {
     const cost =
       count === 1
@@ -700,21 +1013,65 @@ export class GameStore {
       this.state.pity,
       this.state.collection,
       this.rng,
+      {
+        ownedHomeItems: this.state.ownedHomeItems,
+        unlockedHomes: this.state.unlockedHomes,
+      },
     );
 
     const newlyUnlocked = [...this.state.newlyUnlockedCatIds];
+    const residentCatIds = [...this.state.residentCatIds];
+
     for (const entry of batch.entries) {
-      if (entry.isNew && !newlyUnlocked.includes(entry.cat.id)) {
-        newlyUnlocked.push(entry.cat.id);
+      if (entry.isNew && entry.cat) {
+        if (!newlyUnlocked.includes(entry.cat.id)) {
+          newlyUnlocked.push(entry.cat.id);
+        }
+        if (
+          residentCatIds.length < GAME_CONFIG.economy.maxResidentCats &&
+          !residentCatIds.includes(entry.cat.id)
+        ) {
+          residentCatIds.push(entry.cat.id);
+        }
       }
     }
+
+    const featuredEntry = selectFeaturedPullEntry(batch.entries);
+    const { slices, targetIndex } = buildRouletteSlices(
+      featuredEntry.item,
+      UNIFIED_ROULETTE_POOL,
+      this.rng,
+      GAME_CONFIG.gacha.rouletteSliceCount,
+    );
+    this.wheelSpinSeq++;
+    const lastWheelSpin: WheelSpinResult = {
+      spinId: this.wheelSpinSeq,
+      entries: batch.entries,
+      featuredEntry,
+      slices,
+      targetIndex,
+    };
+
+    const homeBonuses = computeCatHomeBonuses({
+      collection: batch.collection,
+      unlockedHomes: batch.unlockedHomes,
+      equippedHomeId: this.state.equippedHomeId,
+      ownedHomeItems: batch.ownedHomeItems,
+      placedItems: this.state.placedItems,
+    });
 
     this.state = {
       ...this.state,
       spins: this.state.spins - cost,
+      coins: this.state.coins + batch.totalCoinsGranted,
       pity: batch.pity,
       collection: batch.collection,
+      ownedHomeItems: batch.ownedHomeItems,
+      unlockedHomes: batch.unlockedHomes,
+      residentCatIds,
+      homeBonuses,
       lastPulls: batch.entries,
+      lastWheelSpin,
       newlyUnlockedCatIds: newlyUnlocked,
     };
 
@@ -751,16 +1108,22 @@ export class GameStore {
 
     try {
       const payload: PersistedSaveData = {
-        version: 2,
+        version: 3,
         locale: this.state.locale,
         highestUnlockedLevel: this.state.highestUnlockedLevel,
         clearedLevelIds: this.state.clearedLevelIds,
         spins: this.state.spins,
+        coins: this.state.coins,
         pity: this.state.pity,
         collection: this.state.collection,
         pawProgress: this.state.pawProgress,
         equippedCatIds: this.state.equippedCatIds,
         currentLevelId: this.state.level.levelId,
+        unlockedHomes: this.state.unlockedHomes,
+        equippedHomeId: this.state.equippedHomeId,
+        ownedHomeItems: this.state.ownedHomeItems,
+        placedItems: this.state.placedItems,
+        residentCatIds: this.state.residentCatIds,
       };
       window.localStorage.setItem(
         GAME_CONFIG.storageKey,
@@ -780,7 +1143,9 @@ export class GameStore {
       if (!raw) return false;
 
       const parsed = JSON.parse(raw) as Partial<PersistedSaveData>;
-      if (!parsed || parsed.version !== 2) return false;
+      if (!parsed || (parsed.version !== 2 && parsed.version !== 3)) {
+        return false;
+      }
 
       const collection =
         parsed.collection && Object.keys(parsed.collection).length > 0
@@ -798,6 +1163,86 @@ export class GameStore {
           ).slice(0, GAME_CONFIG.gacha.maxEquippedCats)
         : ['cat_tabby'];
 
+      const coins =
+        typeof parsed.coins === 'number' && Number.isFinite(parsed.coins)
+          ? Math.max(0, Math.trunc(parsed.coins))
+          : GAME_CONFIG.economy.startingCoins;
+
+      const unlockedHomes: Record<string, OwnedHome> = createStarterHomes();
+      if (parsed.unlockedHomes && typeof parsed.unlockedHomes === 'object') {
+        for (const [homeId, rawHome] of Object.entries(parsed.unlockedHomes)) {
+          if (!HOME_BY_ID.has(homeId) || !rawHome || typeof rawHome !== 'object') {
+            continue;
+          }
+          unlockedHomes[homeId] = {
+            id: homeId,
+            tier: clampItemTier((rawHome as Partial<OwnedHome>).tier),
+          };
+        }
+      }
+
+      const equippedHomeId =
+        typeof parsed.equippedHomeId === 'string' &&
+        unlockedHomes[parsed.equippedHomeId]
+          ? parsed.equippedHomeId
+          : STARTER_HOME_ID;
+
+      const ownedHomeItems: Record<string, OwnedHomeItem> = {};
+      if (parsed.ownedHomeItems && typeof parsed.ownedHomeItems === 'object') {
+        for (const [itemId, rawItem] of Object.entries(parsed.ownedHomeItems)) {
+          if (
+            !FURNISHING_BY_ID.has(itemId) ||
+            !rawItem ||
+            typeof rawItem !== 'object'
+          ) {
+            continue;
+          }
+          ownedHomeItems[itemId] = {
+            id: itemId,
+            tier: clampItemTier((rawItem as Partial<OwnedHomeItem>).tier),
+          };
+        }
+      }
+
+      const placedItems: Partial<Record<RoomSlotId, string>> = {};
+      const usedPlacedIds = new Set<string>();
+      if (parsed.placedItems && typeof parsed.placedItems === 'object') {
+        for (const [slotKey, itemId] of Object.entries(parsed.placedItems)) {
+          if (typeof itemId !== 'string' || usedPlacedIds.has(itemId)) {
+            continue;
+          }
+          const slotSpec = ROOM_SLOT_BY_ID.get(slotKey as RoomSlotId);
+          const itemDef = FURNISHING_BY_ID.get(itemId);
+          if (!slotSpec || !itemDef || !ownedHomeItems[itemId]) {
+            continue;
+          }
+          if (itemDef.kind !== slotSpec.category) {
+            continue;
+          }
+          placedItems[slotSpec.id] = itemId;
+          usedPlacedIds.add(itemId);
+        }
+      }
+
+      const residentCatIds = Array.isArray(parsed.residentCatIds)
+        ? Array.from(
+            new Set(
+              parsed.residentCatIds.filter(
+                (id): id is string =>
+                  typeof id === 'string' && Boolean(collection[id]),
+              ),
+            ),
+          ).slice(0, GAME_CONFIG.economy.maxResidentCats)
+        : [];
+
+      const homeBonuses = computeCatHomeBonuses({
+        collection,
+        unlockedHomes,
+        equippedHomeId,
+        ownedHomeItems,
+        placedItems,
+      });
+
       const highestUnlockedLevel = Math.max(
         1,
         Math.min(LEVELS.length, parsed.highestUnlockedLevel ?? 1),
@@ -812,16 +1257,19 @@ export class GameStore {
         collection,
         CAT_BY_ID,
       );
-      const levelState = createInitialLevelState(levelDef, passives.bonusMoves);
+      const levelState = createInitialLevelState(
+        levelDef,
+        passives.bonusMoves + homeBonuses.extraMoves,
+      );
       const board = createInitialPlayableBoard(
         getBoardOptionsForLevel(levelDef),
         this.rng,
       );
 
-      const abilityCharges: Record<string, number> = {};
-      for (const catId of equippedCatIds) {
-        abilityCharges[catId] = 0;
-      }
+      const abilityCharges = buildInitialAbilityCharges(
+        equippedCatIds,
+        homeBonuses.startingCharge,
+      );
 
       const pawProgress = {
         ...createInitialPawProgress(),
@@ -847,12 +1295,20 @@ export class GameStore {
           : [],
         usedExtraMovesAd: false,
         spins: typeof parsed.spins === 'number' ? Math.max(0, parsed.spins) : 0,
+        coins,
         pity: parsed.pity ?? this.state.pity,
         collection,
         pawProgress,
         equippedCatIds,
         abilityCharges,
+        unlockedHomes,
+        equippedHomeId,
+        ownedHomeItems,
+        placedItems,
+        residentCatIds,
+        homeBonuses,
         lastPulls: [],
+        lastWheelSpin: null,
         newlyUnlockedCatIds: [],
         lastSwapResult: null,
         lastCombo: 0,

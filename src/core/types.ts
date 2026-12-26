@@ -74,6 +74,97 @@ export interface LevelState {
 
 export type Rarity = 'common' | 'rare' | 'sr' | 'ssr';
 
+export type CatalogItemKind =
+  | 'cat'
+  | 'furniture'
+  | 'scratcher'
+  | 'toy'
+  | 'home';
+
+export type RoomSlotCategory = 'furniture' | 'scratcher' | 'toy';
+
+export type RoomSlotId =
+  | 'furn_left'
+  | 'furn_right'
+  | 'scratch_left'
+  | 'scratch_right'
+  | 'toy_center'
+  | 'toy_nook';
+
+export interface HomeItemBonuses {
+  extraMoves: number;
+  scoreMultiplierPct: number;
+  coinBonusPct: number;
+  startingCharge: number;
+  gachaDiscountPct: number;
+}
+
+export interface OwnedHome {
+  id: string;
+  tier: number;
+}
+
+export interface OwnedHomeItem {
+  id: string;
+  tier: number;
+}
+
+export interface HomeDefinition {
+  id: string;
+  kind: 'home';
+  rarity: Rarity;
+  nameKey: TranslationKey;
+  descKey: TranslationKey;
+  comfortValue: number;
+  bonuses: HomeItemBonuses;
+}
+
+export interface FurnishingDefinition {
+  id: string;
+  kind: RoomSlotCategory;
+  rarity: Rarity;
+  nameKey: TranslationKey;
+  descKey: TranslationKey;
+  comfortValue: number;
+  bonuses: HomeItemBonuses;
+}
+
+export type UnifiedCatalogItem =
+  | {
+      kind: 'cat';
+      id: string;
+      rarity: Rarity;
+      cat: CatDefinition;
+    }
+  | {
+      kind: 'home';
+      id: string;
+      rarity: Rarity;
+      home: HomeDefinition;
+    }
+  | {
+      kind: RoomSlotCategory;
+      id: string;
+      rarity: Rarity;
+      furnishing: FurnishingDefinition;
+    };
+
+export interface RouletteSlice {
+  index: number;
+  item: UnifiedCatalogItem;
+  rarity: Rarity;
+}
+
+export interface CatHomeBonusSummary {
+  comfort: number;
+  comfortMoveTier: 0 | 1 | 2;
+  extraMoves: number;
+  scoreMultiplierPct: number;
+  coinBonusPct: number;
+  startingCharge: number;
+  gachaDiscountPct: number;
+}
+
 export type PassiveBonusKind =
   | 'score_multiplier'
   | 'bonus_moves'
@@ -129,10 +220,22 @@ export interface BannerDefinition {
 }
 
 export interface PullEntry {
-  cat: CatDefinition;
+  cat?: CatDefinition;
+  rarity: Rarity;
+  item: UnifiedCatalogItem;
   isNew: boolean;
   shardsGranted: number;
+  coinsGranted: number;
+  upgradedTier: number | null;
   triggeredPity: 'none' | 'sr' | 'ssr';
+}
+
+export interface WheelSpinResult {
+  spinId: number;
+  entries: PullEntry[];
+  featuredEntry: PullEntry;
+  slices: RouletteSlice[];
+  targetIndex: number;
 }
 
 export interface GachaPityState {
@@ -151,7 +254,7 @@ export interface OwnedCat {
 
 export interface GameSnapshot {
   locale: Locale;
-  activeTab: 'play' | 'gacha' | 'collection';
+  activeTab: 'play' | 'gacha' | 'home' | 'collection';
   board: BoardGrid;
   boardMutationSeq: number;
   selected: CellCoord | null;
@@ -160,12 +263,20 @@ export interface GameSnapshot {
   clearedLevelIds: number[];
   usedExtraMovesAd: boolean;
   spins: number;
+  coins: number;
   pity: GachaPityState;
   collection: Record<string, OwnedCat>;
   pawProgress: Record<string, number>;
   equippedCatIds: string[];
   abilityCharges: Record<string, number>;
+  unlockedHomes: Record<string, OwnedHome>;
+  equippedHomeId: string;
+  ownedHomeItems: Record<string, OwnedHomeItem>;
+  placedItems: Partial<Record<RoomSlotId, string>>;
+  residentCatIds: string[];
+  homeBonuses: CatHomeBonusSummary;
   lastPulls: PullEntry[];
+  lastWheelSpin: WheelSpinResult | null;
   newlyUnlockedCatIds: string[];
   lastSwapResult: SwapResult | null;
   lastCombo: number;

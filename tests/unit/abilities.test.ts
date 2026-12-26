@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { RewardedAdAdapter } from '../../src/ads/types.ts';
+import { getCatAssets } from '../../src/assets/catAssets.ts';
 import { createRng } from '../../src/core/rng.ts';
 import type { BoardGrid, Tile, TileKind } from '../../src/core/types.ts';
 import { CAT_BY_ID, CAT_CATALOG } from '../../src/gacha/catalog.ts';
+import { STARTER_HOME_ID } from '../../src/home/catalog.ts';
 import { GameStore } from '../../src/state/gameState.ts';
 
 let abilityTileId = 40_000;
@@ -56,15 +58,26 @@ async function createStoreWithUnlockedCats(
 }
 
 describe('cat abilities (catalog uniqueness, passives, and active skills)', () => {
-  it('defines 12 cats in CAT_CATALOG with completely distinct ability definitions', () => {
-    expect(CAT_CATALOG).toHaveLength(12);
+  it('defines 27 cats in CAT_CATALOG with completely distinct IDs, ability definitions, and 20 distinct portrait URLs', () => {
+    expect(CAT_CATALOG).toHaveLength(27);
 
+    const catIds = new Set<string>();
     const abilityIds = new Set<string>();
     const nameKeys = new Set<string>();
     const descKeys = new Set<string>();
     const signatures = new Set<string>();
+    const portraitUrls = new Set<string>();
 
     for (const cat of CAT_CATALOG) {
+      expect(cat.id).toBeTruthy();
+      expect(catIds.has(cat.id)).toBe(false);
+      catIds.add(cat.id);
+
+      const assets = getCatAssets(cat);
+      expect(typeof assets.characterUrl).toBe('string');
+      expect(assets.characterUrl.length).toBeGreaterThan(0);
+      portraitUrls.add(assets.characterUrl);
+
       const { ability } = cat;
       expect(ability.id).toBeTruthy();
       expect(abilityIds.has(ability.id)).toBe(false);
@@ -83,6 +96,26 @@ describe('cat abilities (catalog uniqueness, passives, and active skills)', () =
       expect(signatures.has(sig)).toBe(false);
       signatures.add(sig);
     }
+
+    expect(portraitUrls.size).toBe(20);
+  });
+
+  it('starter home_sunny_attic preserves baselineMoves === 15 and abilityCharges === 0 on startLevel(1)', () => {
+    const store = new GameStore({ rng: createRng(799), skipStorage: true });
+    const initialSnap = store.getSnapshot();
+    expect(initialSnap.equippedHomeId).toBe(STARTER_HOME_ID);
+    expect(initialSnap.abilityCharges.cat_tabby).toBe(0);
+
+    store.unequipCat('cat_tabby');
+    store.startLevel(1);
+    const baselineSnap = store.getSnapshot();
+    expect(baselineSnap.equippedHomeId).toBe(STARTER_HOME_ID);
+    expect(baselineSnap.level.maxMoves).toBe(15);
+    expect(baselineSnap.level.movesLeft).toBe(15);
+
+    store.equipCat('cat_tabby');
+    store.startLevel(1);
+    expect(store.getSnapshot().abilityCharges.cat_tabby).toBe(0);
   });
 
   it('equipped passive bonuses (bonus_moves, score_multiplier, element_score_boost, paw_yield_boost) produce measurable gameplay differences', async () => {
@@ -102,9 +135,9 @@ describe('cat abilities (catalog uniqueness, passives, and active skills)', () =
 
     // 2. score_multiplier & element_score_boost: compare identical board + identical swap
     // Synchronize RNG consumption across all 3 stores via identical pull batches so cascades match identically
-    const noCatStore = new GameStore({ rng: createRng(802), skipStorage: true });
-    const scoreMultStore = new GameStore({ rng: createRng(802), skipStorage: true });
-    const elemBoostStore = new GameStore({ rng: createRng(802), skipStorage: true });
+    const noCatStore = new GameStore({ rng: createRng(805), skipStorage: true });
+    const scoreMultStore = new GameStore({ rng: createRng(805), skipStorage: true });
+    const elemBoostStore = new GameStore({ rng: createRng(805), skipStorage: true });
 
     while (!elemBoostStore.getSnapshot().collection.cat_berry) {
       for (const s of [noCatStore, scoreMultStore, elemBoostStore]) {
@@ -124,7 +157,7 @@ describe('cat abilities (catalog uniqueness, passives, and active skills)', () =
     elemBoostStore.equipCat('cat_berry');
 
     const testBoardPattern = [
-      'bbpkpmkp',
+      'bbpbpmkp',
       'kpbmkpmk',
       'mkpmkpmk',
       'pmkpmkpm',

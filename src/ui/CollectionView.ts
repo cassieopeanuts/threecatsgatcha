@@ -18,7 +18,10 @@ import { t, type TranslationKey } from '../i18n/index.ts';
 export interface CollectionViewActions {
   onEquipToggle: (catId: string, currentlyEquipped: boolean) => void;
   onUpgrade: (catId: string) => void;
+  onOpenLore?: (catId: string) => void;
 }
+
+type CollectionFilter = 'all' | 'owned' | 'locked';
 
 const RARITY_KEYS: Record<Rarity, TranslationKey> = {
   common: 'rarity.common',
@@ -47,6 +50,8 @@ const UNLOCK_VIA_KEYS: Record<OwnedCat['unlockedVia'], TranslationKey> = {
   paws: 'collection.unlockedViaPaws',
   gacha: 'collection.unlockedViaGacha',
 };
+
+let activeCollectionFilter: CollectionFilter = 'all';
 
 function escapeHtml(value: string): string {
   return value
@@ -86,20 +91,52 @@ export function renderCollectionView(
   const ownedCount = Object.keys(state.collection).length;
   const totalCount = CAT_CATALOG.length;
 
-  const sortedCats = [...CAT_CATALOG].sort((a, b) => {
-    const ownedA = Boolean(state.collection[a.id]);
-    const ownedB = Boolean(state.collection[b.id]);
-    if (ownedA !== ownedB) return ownedA ? -1 : 1;
+  const sortedCats = [...CAT_CATALOG]
+    .filter((cat) => {
+      const isOwned = Boolean(state.collection[cat.id]);
+      if (activeCollectionFilter === 'owned') return isOwned;
+      if (activeCollectionFilter === 'locked') return !isOwned;
+      return true;
+    })
+    .sort((a, b) => {
+      const ownedA = Boolean(state.collection[a.id]);
+      const ownedB = Boolean(state.collection[b.id]);
+      if (ownedA !== ownedB) return ownedA ? -1 : 1;
 
-    if (ownedA && ownedB) {
-      const eqA = state.equippedCatIds.includes(a.id);
-      const eqB = state.equippedCatIds.includes(b.id);
-      if (eqA !== eqB) return eqA ? -1 : 1;
-      return RARITY_ORDER[b.rarity] - RARITY_ORDER[a.rarity];
-    }
+      if (ownedA && ownedB) {
+        const eqA = state.equippedCatIds.includes(a.id);
+        const eqB = state.equippedCatIds.includes(b.id);
+        if (eqA !== eqB) return eqA ? -1 : 1;
+        return RARITY_ORDER[b.rarity] - RARITY_ORDER[a.rarity];
+      }
 
-    return a.pawUnlockTarget - b.pawUnlockTarget;
-  });
+      return a.pawUnlockTarget - b.pawUnlockTarget;
+    });
+
+  const filters: Array<{ id: CollectionFilter; labelKey: TranslationKey; count: number }> = [
+    { id: 'all', labelKey: 'collection.filter.all', count: totalCount },
+    { id: 'owned', labelKey: 'collection.filter.owned', count: ownedCount },
+    {
+      id: 'locked',
+      labelKey: 'collection.filter.locked',
+      count: Math.max(0, totalCount - ownedCount),
+    },
+  ];
+
+  const filtersHtml = filters
+    .map((f) => {
+      const active = activeCollectionFilter === f.id;
+      return `
+        <button
+          type="button"
+          class="collection-filter-pill ${active ? 'is-active' : ''}"
+          data-testid="collection-filter-${f.id}"
+        >
+          ${escapeHtml(t(locale, f.labelKey))} (${f.count})
+        </button>
+      `;
+    })
+    .join('');
 
   const cardsHtml = sortedCats
     .map((cat) => {
@@ -196,7 +233,12 @@ export function renderCollectionView(
           data-testid="cat-card-${cat.id}"
         >
           <div class="cat-card-head">
-            <div class="cat-portrait-frame cat-portrait-frame--${cat.element} cat-portrait-frame--${cat.rarity} ${isOwned ? '' : 'is-frosted'}">
+            <button
+              type="button"
+              class="cat-portrait-frame cat-portrait-frame--btn cat-portrait-frame--${cat.element} cat-portrait-frame--${cat.rarity} ${isOwned ? '' : 'is-frosted'}"
+              data-testid="cat-lore-btn-${cat.id}"
+              title="${escapeHtml(t(locale, 'lore.button'))}"
+            >
               <img
                 class="cat-portrait-img"
                 src="${assets.characterUrl}"
@@ -212,7 +254,7 @@ export function renderCollectionView(
                 height="26"
               />
               ${isOwned ? '' : '<span class="cat-lock-badge" aria-hidden="true">🔒</span>'}
-            </div>
+            </button>
             <div class="cat-head-info">
               <div class="cat-title-row">
                 <span class="cat-badge rarity-${cat.rarity}">${escapeHtml(cat.symbol)}</span>
@@ -222,6 +264,13 @@ export function renderCollectionView(
                     ? `<span class="equipped-chip">${escapeHtml(t(locale, 'collection.equipped'))}</span>`
                     : ''
                 }
+                <button
+                  type="button"
+                  class="lore-chip-btn"
+                  data-testid="cat-lore-chip-${cat.id}"
+                >
+                  ${escapeHtml(t(locale, 'lore.button'))}
+                </button>
               </div>
               <div class="cat-rarity-row">
                 <span class="rarity-label rarity-label--${cat.rarity}">${escapeHtml(t(locale, RARITY_KEYS[cat.rarity]))}</span>
@@ -259,13 +308,35 @@ export function renderCollectionView(
           }),
         )}</h2>
       </div>
+      <div class="collection-filter-bar" data-testid="collection-filters">
+        ${filtersHtml}
+      </div>
       <div class="collection-grid">
         ${cardsHtml}
       </div>
     </div>
   `;
 
+  for (const f of filters) {
+    container
+      .querySelector<HTMLButtonElement>(
+        `[data-testid="collection-filter-${f.id}"]`,
+      )
+      ?.addEventListener('click', () => {
+        activeCollectionFilter = f.id;
+        renderCollectionView(container, state, actions);
+      });
+  }
+
   for (const cat of sortedCats) {
+    const openLore = () => actions.onOpenLore?.(cat.id);
+    container
+      .querySelector<HTMLButtonElement>(`[data-testid="cat-lore-btn-${cat.id}"]`)
+      ?.addEventListener('click', openLore);
+    container
+      .querySelector<HTMLButtonElement>(`[data-testid="cat-lore-chip-${cat.id}"]`)
+      ?.addEventListener('click', openLore);
+
     const owned = state.collection[cat.id];
     if (!owned) continue;
     const isEquipped = state.equippedCatIds.includes(cat.id);

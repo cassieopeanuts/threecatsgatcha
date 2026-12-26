@@ -1,4 +1,8 @@
-import { CHAR_ASSET_URLS, getCatAssets, PAW_ASSET_URLS } from '../assets/catAssets.ts';
+import {
+  CHAR_ASSET_URLS,
+  getCatAssets,
+  PAW_ASSET_URLS,
+} from '../assets/catAssets.ts';
 import { GAME_CONFIG } from '../config.ts';
 import { getLevelById, LEVELS } from '../core/levels.ts';
 import type { GameSnapshot } from '../core/types.ts';
@@ -25,6 +29,7 @@ export function renderLevelResultModal(
   state: GameSnapshot,
   rewardGrantedThisWin: boolean,
   actions: LevelResultModalActions,
+  coinsEarnedThisWin = 0,
 ): void {
   if (state.level.status === 'playing') {
     container.innerHTML = '';
@@ -66,6 +71,16 @@ export function renderLevelResultModal(
       ? t(locale, 'modal.rewardSpins', { count: levelDef.rewardSpins })
       : t(locale, 'modal.rewardAlreadyClaimed');
 
+    const coinsPillHtml =
+      coinsEarnedThisWin > 0
+        ? `
+          <div class="result-coins-pill" data-testid="result-coins-earned">
+            <span class="coin-glyph" aria-hidden="true">🐟</span>
+            <span>${escapeHtml(t(locale, 'modal.rewardCoins', { count: coinsEarnedThisWin }))}</span>
+          </div>
+        `
+        : '';
+
     container.innerHTML = `
       <div class="modal-backdrop result-modal-backdrop" data-testid="level-result-modal" role="dialog" aria-modal="true">
         <div class="modal-card result-modal-card result-modal-card--win">
@@ -86,9 +101,12 @@ export function renderLevelResultModal(
             </div>
           </div>
 
-          <div class="result-reward-banner ${rewardGrantedThisWin ? 'is-fresh' : 'is-claimed'}">
-            <span class="ticket-glyph" aria-hidden="true">★</span>
-            <span>${escapeHtml(rewardText)}</span>
+          <div class="result-rewards-stack">
+            <div class="result-reward-banner ${rewardGrantedThisWin ? 'is-fresh' : 'is-claimed'}">
+              <span class="ticket-glyph" aria-hidden="true">★</span>
+              <span>${escapeHtml(rewardText)}</span>
+            </div>
+            ${coinsPillHtml}
           </div>
 
           ${unlockedCatsHtml}

@@ -14,11 +14,15 @@ export interface TopHeaderActions {
   onSelectLevel: (levelId: number) => void;
   onToggleLocale: () => void;
   onGoToGacha: () => void;
+  onGoToHome?: () => void;
 }
 
 export interface PlayHudActions {
   onShuffle: () => void;
   onRestart: () => void;
+  onHint?: () => void;
+  onOpenHelp?: () => void;
+  onShowHomeBonusInfo?: () => void;
 }
 
 export interface AbilityDockActions {
@@ -56,18 +60,14 @@ export function renderTopHeader(
     const isCleared = state.clearedLevelIds.includes(lvl.id);
     const isSelected = lvl.id === state.level.levelId;
     const baseLabel = t(locale, 'hud.level', { level: lvl.id });
-    const suffix = !isUnlocked
-      ? ' 🔒'
-      : isCleared
-        ? ' ✓'
-        : '';
+    const suffix = !isUnlocked ? ' 🔒' : isCleared ? ' ✓' : '';
 
     return `<option value="${lvl.id}" ${isSelected ? 'selected' : ''} ${isUnlocked ? '' : 'disabled'}>${escapeHtml(`${baseLabel}${suffix}`)}</option>`;
   }).join('');
 
   container.innerHTML = `
     <div class="header-brand">
-      <img class="brand-paw-img" src="${PAW_ASSET_URLS.sun.front}" alt="" width="22" height="22" />
+      <img class="brand-paw-img" src="${PAW_ASSET_URLS.sun.front}" alt="" width="20" height="20" />
       <span class="brand-title">${escapeHtml(t(locale, 'app.title'))}</span>
     </div>
     <div class="header-controls">
@@ -77,6 +77,15 @@ export function renderTopHeader(
           ${levelOptionsHtml}
         </select>
       </label>
+      <button
+        type="button"
+        class="coins-pill"
+        data-testid="header-coins"
+        title="${escapeHtml(t(locale, 'hud.coins'))}"
+      >
+        <span class="coin-glyph" aria-hidden="true">🐟</span>
+        <span class="coins-count">${state.coins}</span>
+      </button>
       <button
         type="button"
         class="spins-pill"
@@ -99,13 +108,25 @@ export function renderTopHeader(
     </div>
   `;
 
-  const selectEl = container.querySelector<HTMLSelectElement>('[data-testid="level-select"]');
+  const selectEl = container.querySelector<HTMLSelectElement>(
+    '[data-testid="level-select"]',
+  );
   selectEl?.addEventListener('change', () => {
     const levelId = Number(selectEl.value);
     if (Number.isFinite(levelId)) {
       actions.onSelectLevel(levelId);
     }
   });
+
+  container
+    .querySelector<HTMLButtonElement>('[data-testid="header-coins"]')
+    ?.addEventListener('click', () => {
+      if (actions.onGoToHome) {
+        actions.onGoToHome();
+      } else {
+        actions.onGoToGacha();
+      }
+    });
 
   container
     .querySelector<HTMLButtonElement>('[data-testid="header-spins"]')
@@ -121,7 +142,7 @@ export function renderPlayHud(
   state: GameSnapshot,
   actions: PlayHudActions,
 ): void {
-  const { locale } = state;
+  const { locale, homeBonuses } = state;
   const levelDef = getLevelById(state.level.levelId);
 
   const objectivesHtml = levelDef.objectives
@@ -157,6 +178,21 @@ export function renderPlayHud(
     })
     .join('');
 
+  const hasActiveHomeBonus =
+    homeBonuses.scoreMultiplierPct > 0 ||
+    homeBonuses.extraMoves > 0 ||
+    homeBonuses.coinBonusPct > 0 ||
+    homeBonuses.startingCharge > 0 ||
+    homeBonuses.gachaDiscountPct > 0;
+
+  const homeBonusBadgeHtml = hasActiveHomeBonus
+    ? `<button type="button" class="home-bonus-badge" data-testid="home-bonus-badge" title="${escapeHtml(
+        t(locale, 'home.bonusSummaryTitle'),
+      )}">${escapeHtml(
+        t(locale, 'hud.homeBonus', { score: homeBonuses.scoreMultiplierPct }),
+      )}</button>`
+    : '';
+
   const comboHtml =
     state.lastCombo > 1
       ? `<span class="combo-pill">${escapeHtml(t(locale, 'hud.combo', { count: state.lastCombo }))}</span>`
@@ -173,9 +209,20 @@ export function renderPlayHud(
           <span class="metric-label">${escapeHtml(t(locale, 'hud.score'))}</span>
           <strong class="metric-value">${state.level.score}</strong>
         </div>
+        ${homeBonusBadgeHtml}
         ${comboHtml}
       </div>
       <div class="hud-actions">
+        <button
+          type="button"
+          class="hud-action-btn hud-action-btn--icon"
+          data-testid="hint-btn"
+          title="${escapeHtml(t(locale, 'hud.hint'))}"
+          aria-label="${escapeHtml(t(locale, 'hud.hint'))}"
+          ${state.level.status !== 'playing' ? 'disabled' : ''}
+        >
+          💡
+        </button>
         <button
           type="button"
           class="hud-action-btn"
@@ -193,6 +240,15 @@ export function renderPlayHud(
         >
           ${escapeHtml(t(locale, 'hud.restart'))}
         </button>
+        <button
+          type="button"
+          class="hud-action-btn hud-action-btn--icon"
+          data-testid="help-btn"
+          title="${escapeHtml(t(locale, 'hud.help'))}"
+          aria-label="${escapeHtml(t(locale, 'hud.help'))}"
+        >
+          ?
+        </button>
       </div>
     </div>
     <div class="hud-objectives-row ${levelDef.objectives.length >= 4 ? 'is-compact' : ''}" data-testid="hud-objectives">
@@ -201,12 +257,24 @@ export function renderPlayHud(
   `;
 
   container
+    .querySelector<HTMLButtonElement>('[data-testid="hint-btn"]')
+    ?.addEventListener('click', () => actions.onHint?.());
+
+  container
     .querySelector<HTMLButtonElement>('[data-testid="shuffle-btn"]')
     ?.addEventListener('click', actions.onShuffle);
 
   container
     .querySelector<HTMLButtonElement>('[data-testid="restart-btn"]')
     ?.addEventListener('click', actions.onRestart);
+
+  container
+    .querySelector<HTMLButtonElement>('[data-testid="help-btn"]')
+    ?.addEventListener('click', () => actions.onOpenHelp?.());
+
+  container
+    .querySelector<HTMLButtonElement>('[data-testid="home-bonus-badge"]')
+    ?.addEventListener('click', () => actions.onShowHomeBonusInfo?.());
 }
 
 export function renderAbilityDock(
@@ -242,7 +310,8 @@ export function renderAbilityDock(
     const current = Math.min(cost, state.abilityCharges[cat.id] ?? 0);
     const isFull = current >= cost;
     const canActivate = isFull && state.level.status === 'playing';
-    const pct = cost > 0 ? Math.min(100, Math.round((current / cost) * 100)) : 100;
+    const pct =
+      cost > 0 ? Math.min(100, Math.round((current / cost) * 100)) : 100;
     const chargeText = isFull
       ? t(locale, 'hud.skillReady')
       : t(locale, 'hud.skillCharge', { current, cost });
