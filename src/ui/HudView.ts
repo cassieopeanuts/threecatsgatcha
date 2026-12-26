@@ -159,7 +159,9 @@ export function renderPlayHud(
         const pawUrl = getCatAssets(obj.kind).pawFrontUrl;
         return `
           <div class="objective-pill objective-pill--${obj.kind} ${met ? 'is-met' : ''}" data-objective-kind="${obj.kind}">
-            <img class="objective-paw-img" src="${pawUrl}" alt="" width="20" height="20" />
+            <span class="objective-paw-badge objective-paw-badge--${obj.kind}">
+              <img class="objective-paw-img" src="${pawUrl}" alt="" width="18" height="18" />
+            </span>
             <span class="objective-text">${escapeHtml(text)}</span>
           </div>
         `;
@@ -199,18 +201,22 @@ export function renderPlayHud(
       : '';
 
   container.innerHTML = `
-    <div class="hud-top-row">
-      <div class="hud-metrics">
-        <div class="metric-pill metric-moves ${state.level.movesLeft <= 3 ? 'is-low' : ''}" data-testid="hud-moves">
-          <span class="metric-label">${escapeHtml(t(locale, 'hud.moves'))}</span>
-          <strong class="metric-value">${state.level.movesLeft}</strong>
-        </div>
-        <div class="metric-pill metric-score" data-testid="hud-score">
-          <span class="metric-label">${escapeHtml(t(locale, 'hud.score'))}</span>
-          <strong class="metric-value">${state.level.score}</strong>
-        </div>
-        ${homeBonusBadgeHtml}
+    <div class="hud-metrics-row">
+      <div class="metric-pill metric-moves ${state.level.movesLeft <= 3 ? 'is-low' : ''}" data-testid="hud-moves">
+        <span class="metric-label">${escapeHtml(t(locale, 'hud.moves'))}</span>
+        <strong class="metric-value">${state.level.movesLeft}</strong>
+      </div>
+      <div class="metric-pill metric-score" data-testid="hud-score">
+        <span class="metric-label">${escapeHtml(t(locale, 'hud.score'))}</span>
+        <strong class="metric-value">${state.level.score}</strong>
+      </div>
+      <div class="hud-combo-slot">
         ${comboHtml}
+      </div>
+    </div>
+    <div class="hud-actions-row">
+      <div class="hud-home-slot">
+        ${homeBonusBadgeHtml}
       </div>
       <div class="hud-actions">
         <button
@@ -324,7 +330,7 @@ export function renderAbilityDock(
         ${canActivate ? '' : 'disabled'}
       >
         <div class="ability-portrait-frame ability-portrait--${cat.element}">
-          <img class="ability-portrait-img" src="${assets.characterUrl}" alt="${escapeHtml(t(locale, cat.nameKey))}" width="40" height="40" />
+          <img class="ability-portrait-img" src="${assets.characterUrl}" alt="${escapeHtml(t(locale, cat.nameKey))}" width="44" height="44" />
         </div>
         <div class="ability-slot-body">
           <div class="ability-slot-head">
@@ -343,7 +349,15 @@ export function renderAbilityDock(
     `);
   }
 
+  const equippedCount = state.equippedCatIds.filter((id) =>
+    Boolean(id && CAT_BY_ID.has(id) && state.collection[id]),
+  ).length;
+
   container.innerHTML = `
+    <div class="ability-dock-header">
+      <span class="ability-dock-title">${escapeHtml(t(locale, 'hud.teamDock'))}</span>
+      <span class="ability-dock-count">${equippedCount}/${maxSlots}</span>
+    </div>
     <div class="ability-dock-grid">
       ${slotsHtml.join('')}
     </div>

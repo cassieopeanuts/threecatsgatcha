@@ -6,6 +6,134 @@ const SCREENSHOT_DIR =
   process.env.E2E_SCREENSHOT_DIR ||
   'C:\\Users\\cass\\.gemini\\antigravity\\scratch\\teamwork_tmp\\b4a4bb51-7bc8-41b0-bbea-af8dc3738fed\\e2e-shots';
 
+const TILE_KINDS = ['sun', 'mint', 'berry', 'sky', 'plum'] as const;
+type TileKind = (typeof TILE_KINDS)[number];
+type RgbTuple = readonly [number, number, number];
+type LabTuple = readonly [number, number, number];
+
+interface SampleRegion {
+  group: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+function srgbToLinear(c255: number): number {
+  const u = c255 / 255;
+  return u <= 0.04045 ? u / 12.92 : ((u + 0.055) / 1.055) ** 2.4;
+}
+
+function rgbToLab([r, g, b]: RgbTuple): LabTuple {
+  const rl = srgbToLinear(r);
+  const gl = srgbToLinear(g);
+  const bl = srgbToLinear(b);
+
+  // sRGB D65 -> XYZ
+  const x = (0.4124564 * rl + 0.3575761 * gl + 0.1804375 * bl) / 0.95047;
+  const y = (0.2126729 * rl + 0.7151522 * gl + 0.072175 * bl) / 1.0;
+  const z = (0.0193339 * rl + 0.119192 * gl + 0.9503041 * bl) / 1.08883;
+
+  const eps = 216 / 24389;
+  const kappa = 24389 / 27;
+  const f = (t: number): number =>
+    t > eps ? Math.cbrt(t) : (kappa * t + 16) / 116;
+
+  const fx = f(x);
+  const fy = f(y);
+  const fz = f(z);
+
+  return [116 * fy - 16, 500 * (fx - fy), 200 * (fy - fz)];
+}
+
+function deltaE76(a: LabTuple, b: LabTuple): number {
+  return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+}
+
+function formatLab(lab: LabTuple): string {
+  return `(${lab[0].toFixed(1)}, ${lab[1].toFixed(1)}, ${lab[2].toFixed(1)})`;
+}
+
+async function sampleRegionsFromPng(
+  page: Page,
+  pngBuffer: Buffer,
+  regions: SampleRegion[],
+): Promise<{
+  dpr: number;
+  width: number;
+  height: number;
+  means: Record<string, [number, number, number]>;
+}> {
+  const pngBase64 = pngBuffer.toString('base64');
+  return page.evaluate(
+    async ({ base64, boxes }) => {
+      const bin = atob(base64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) {
+        bytes[i] = bin.charCodeAt(i);
+      }
+
+      const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+      const bw = bitmap.width;
+      const bh = bitmap.height;
+      const canvas = document.createElement('canvas');
+      canvas.width = bw;
+      canvas.height = bh;
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        bitmap.close();
+        throw new Error('Failed to create 2D context for PNG sampling');
+      }
+      ctx.drawImage(bitmap, 0, 0);
+      const imageData = ctx.getImageData(0, 0, bw, bh).data;
+      bitmap.close();
+
+      const dpr = window.devicePixelRatio || 2;
+      const scaleX = bw / window.innerWidth;
+      const scaleY = bh / window.innerHeight;
+      const accum: Record<string, { r: number; g: number; b: number; n: number }> = {};
+
+      for (const box of boxes) {
+        const x0 = Math.max(0, Math.min(bw - 1, Math.round(box.x * scaleX)));
+        const y0 = Math.max(0, Math.min(bh - 1, Math.round(box.y * scaleY)));
+        const x1 = Math.max(x0 + 1, Math.min(bw, Math.round((box.x + box.width) * scaleX)));
+        const y1 = Math.max(y0 + 1, Math.min(bh, Math.round((box.y + box.height) * scaleY)));
+
+        let bucket = accum[box.group];
+        if (!bucket) {
+          bucket = { r: 0, g: 0, b: 0, n: 0 };
+          accum[box.group] = bucket;
+        }
+
+        for (let py = y0; py < y1; py++) {
+          const rowOffset = py * bw * 4;
+          for (let px = x0; px < x1; px++) {
+            const idx = rowOffset + px * 4;
+            bucket.r += imageData[idx];
+            bucket.g += imageData[idx + 1];
+            bucket.b += imageData[idx + 2];
+            bucket.n += 1;
+          }
+        }
+      }
+
+      const means: Record<string, [number, number, number]> = {};
+      for (const [group, bucket] of Object.entries(accum)) {
+        if (bucket.n > 0) {
+          means[group] = [
+            bucket.r / bucket.n,
+            bucket.g / bucket.n,
+            bucket.b / bucket.n,
+          ];
+        }
+      }
+
+      return { dpr, width: bw, height: bh, means };
+    },
+    { base64: pngBase64, boxes: regions },
+  );
+}
+
 function screenshotPath(filename: string): string {
   fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
   return path.join(SCREENSHOT_DIR, filename);
@@ -124,7 +252,22 @@ async function assertChromeBounds(page: Page): Promise<void> {
   }
 }
 
-async function assertPlayLayoutBounds(page: Page): Promise<void> {
+interface PlayLayoutAuditResult {
+  hudHeight: number;
+  canvasHostWidth: number;
+  canvasHostHeight: number;
+  gridWidth: number;
+  gridHeight: number;
+  hudToCanvasGap: number;
+  canvasToDockGap: number;
+  hudToCell00Gap: number;
+  cell77ToDockGap: number;
+}
+
+async function assertPlayLayoutBounds(
+  page: Page,
+  label = 'play',
+): Promise<PlayLayoutAuditResult> {
   await assertChromeBounds(page);
   const audit = await page.evaluate(() => {
     const vw = window.innerWidth;
@@ -142,6 +285,69 @@ async function assertPlayLayoutBounds(page: Page): Promise<void> {
     const canvasHost = canvasHostEl.getBoundingClientRect();
     const abilityDock = abilityDockEl.getBoundingClientRect();
     const nav = navEl.getBoundingClientRect();
+
+    const cell00 = window.__GAME_DEBUG__!.getTileScreenRect(0, 0);
+    const cell77 = window.__GAME_DEBUG__!.getTileScreenRect(7, 7);
+
+    const overflowCheckSelectors = [
+      '.hud-metrics-row',
+      '.hud-actions-row',
+      '.hud-objectives-row',
+      '[data-testid="home-bonus-badge"]',
+    ];
+    const overflowChecks = overflowCheckSelectors
+      .map((sel) => {
+        const el = playHudEl.querySelector<HTMLElement>(sel);
+        if (!el) return null;
+        return {
+          sel,
+          scrollWidth: el.scrollWidth,
+          clientWidth: el.clientWidth,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+
+    const metricsRowItems = Array.from(
+      playHudEl.querySelectorAll<HTMLElement>('.hud-metrics-row > *'),
+    )
+      .filter((el) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      })
+      .map((el) => {
+        const r = el.getBoundingClientRect();
+        return {
+          id: el.getAttribute('data-testid') || el.className,
+          left: r.left,
+          right: r.right,
+          top: r.top,
+          bottom: r.bottom,
+          width: r.width,
+          height: r.height,
+        };
+      });
+
+    const actionsRowItems = [
+      playHudEl.querySelector<HTMLElement>('[data-testid="home-bonus-badge"]'),
+      ...Array.from(playHudEl.querySelectorAll<HTMLElement>('.hud-actions button')),
+    ]
+      .filter((el): el is HTMLElement => el !== null)
+      .filter((el) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      })
+      .map((el) => {
+        const r = el.getBoundingClientRect();
+        return {
+          id: el.getAttribute('data-testid') || el.className,
+          left: r.left,
+          right: r.right,
+          top: r.top,
+          bottom: r.bottom,
+          width: r.width,
+          height: r.height,
+        };
+      });
 
     const controls = [
       ...Array.from(playHudEl.querySelectorAll('button')),
@@ -168,21 +374,66 @@ async function assertPlayLayoutBounds(page: Page): Promise<void> {
       canvasHost,
       abilityDock,
       nav,
+      cell00,
+      cell77,
+      overflowChecks,
+      metricsRowItems,
+      actionsRowItems,
       controls,
     };
   });
 
-  expect(audit.scrollWidth).toBeLessThanOrEqual(audit.vw);
+  expect(audit.scrollWidth).toBeLessThanOrEqual(390);
   expect(audit.header.top).toBeGreaterThanOrEqual(0);
   expect(audit.header.bottom).toBeLessThanOrEqual(audit.playHud.top + 4);
-  expect(audit.playHud.bottom).toBeLessThanOrEqual(audit.canvasHost.top + 8);
-  expect(audit.canvasHost.width).toBeGreaterThanOrEqual(200);
-  expect(audit.canvasHost.height).toBeGreaterThanOrEqual(200);
+  expect(audit.playHud.bottom).toBeLessThanOrEqual(audit.canvasHost.top + 2);
+  expect(audit.canvasHost.top - audit.playHud.bottom).toBeLessThanOrEqual(12);
+  expect(audit.canvasHost.width).toBeGreaterThanOrEqual(376);
+  expect(audit.canvasHost.height).toBeGreaterThanOrEqual(400);
   expect(audit.canvasHost.left).toBeGreaterThanOrEqual(-1);
   expect(audit.canvasHost.right).toBeLessThanOrEqual(audit.vw + 1);
-  expect(audit.canvasHost.bottom).toBeLessThanOrEqual(audit.abilityDock.top + 8);
+  expect(audit.canvasHost.bottom).toBeLessThanOrEqual(audit.abilityDock.top + 2);
+  expect(audit.abilityDock.top - audit.canvasHost.bottom).toBeLessThanOrEqual(12);
   expect(audit.abilityDock.bottom).toBeLessThanOrEqual(audit.nav.top + 4);
-  expect(audit.nav.bottom).toBeLessThanOrEqual(audit.vh + 1);
+  expect(audit.nav.bottom).toBeLessThanOrEqual(844);
+
+  expect(audit.cell00, `${label}: cell(0,0) rect missing`).not.toBeNull();
+  expect(audit.cell77, `${label}: cell(7,7) rect missing`).not.toBeNull();
+  const cell00 = audit.cell00!;
+  const cell77 = audit.cell77!;
+
+  const gridWidth = cell77.x + cell77.width - cell00.x;
+  const gridHeight = cell77.y + cell77.height - cell00.y;
+  const hudToCanvasGap = audit.canvasHost.top - audit.playHud.bottom;
+  const canvasToDockGap = audit.abilityDock.top - audit.canvasHost.bottom;
+  const hudToCell00Gap = cell00.y - audit.playHud.bottom;
+  const cell77ToDockGap = audit.abilityDock.top - (cell77.y + cell77.height);
+
+  expect(gridWidth, `${label}: 8x8 grid width`).toBeGreaterThanOrEqual(345);
+  expect(gridHeight, `${label}: 8x8 grid height`).toBeGreaterThanOrEqual(340);
+  expect(hudToCell00Gap, `${label}: cell00.y - playHud.bottom`).toBeLessThanOrEqual(75);
+  expect(cell77ToDockGap, `${label}: abilityDock.top - cell77.bottom`).toBeLessThanOrEqual(75);
+
+  for (const ov of audit.overflowChecks) {
+    expect(
+      ov.scrollWidth,
+      `${label}: horizontal clipping on ${ov.sel} (scrollWidth=${ov.scrollWidth}, clientWidth=${ov.clientWidth})`,
+    ).toBeLessThanOrEqual(ov.clientWidth + 1);
+  }
+
+  for (const row of [audit.metricsRowItems, audit.actionsRowItems]) {
+    for (let i = 0; i < row.length; i++) {
+      const item = row[i];
+      expect(item.left, `${label}: ${item.id} left`).toBeGreaterThanOrEqual(-1);
+      expect(item.right, `${label}: ${item.id} right`).toBeLessThanOrEqual(audit.vw + 1);
+      if (i > 0) {
+        expect(
+          row[i - 1].right,
+          `${label}: HUD overlap ${row[i - 1].id} vs ${item.id}`,
+        ).toBeLessThanOrEqual(item.left + 1);
+      }
+    }
+  }
 
   for (const ctrl of audit.controls) {
     expect(ctrl.width, `${ctrl.id} width`).toBeGreaterThan(0);
@@ -192,6 +443,20 @@ async function assertPlayLayoutBounds(page: Page): Promise<void> {
     expect(ctrl.top, `${ctrl.id} top clipped`).toBeGreaterThanOrEqual(-1);
     expect(ctrl.bottom, `${ctrl.id} bottom clipped`).toBeLessThanOrEqual(audit.vh + 1);
   }
+
+  const result: PlayLayoutAuditResult = {
+    hudHeight: Number(audit.playHud.height.toFixed(1)),
+    canvasHostWidth: Number(audit.canvasHost.width.toFixed(1)),
+    canvasHostHeight: Number(audit.canvasHost.height.toFixed(1)),
+    gridWidth: Number(gridWidth.toFixed(1)),
+    gridHeight: Number(gridHeight.toFixed(1)),
+    hudToCanvasGap: Number(hudToCanvasGap.toFixed(1)),
+    canvasToDockGap: Number(canvasToDockGap.toFixed(1)),
+    hudToCell00Gap: Number(hudToCell00Gap.toFixed(1)),
+    cell77ToDockGap: Number(cell77ToDockGap.toFixed(1)),
+  };
+  console.log(`[layout:${label}]`, JSON.stringify(result));
+  return result;
 }
 
 async function assertAdOverlayLayout(page: Page): Promise<void> {
@@ -633,7 +898,7 @@ test.describe('Кото-Лапки / Three Cats Gacha — Mobile Portrait WebGL 
     await assertVisibleImagesLoaded(page, '#play-hud');
     await assertVisibleImagesLoaded(page, '#ability-dock');
     await assertVisibleImagesLoaded(page, '#bottom-nav');
-    await assertPlayLayoutBounds(page);
+    const idleLayout = await assertPlayLayoutBounds(page, 'L1_RU_idle');
     await assertNoRawTranslationKeys(page);
 
     const metrics = await page.evaluate(() => window.__GAME_DEBUG__!.getWebGLMetrics());
@@ -644,6 +909,109 @@ test.describe('Кото-Лапки / Three Cats Gacha — Mobile Portrait WebGL 
     expect(framePng.byteLength).toBeGreaterThan(10_000);
     const sampledBytes = new Set(framePng.subarray(0, Math.min(framePng.length, 4096)));
     expect(sampledBytes.size).toBeGreaterThan(32);
+
+    // Programmatic CIE L*a*b* contrast check on 01_board_idle.png (2x DPR)
+    const idleBoardData = await page.evaluate(() => {
+      const snap = window.__GAME_DEBUG__!.getSnapshot();
+      const rects: Array<{
+        row: number;
+        col: number;
+        kind: string | null;
+        rect: { x: number; y: number; width: number; height: number } | null;
+      }> = [];
+      for (let r = 0; r < snap.board.length; r++) {
+        for (let c = 0; c < snap.board[r].length; c++) {
+          rects.push({
+            row: r,
+            col: c,
+            kind: snap.board[r][c]?.kind ?? null,
+            rect: window.__GAME_DEBUG__!.getTileScreenRect(r, c),
+          });
+        }
+      }
+      return rects;
+    });
+
+    const idleRegions: SampleRegion[] = [];
+    const rectGrid = new Map<string, { x: number; y: number; width: number; height: number }>();
+    for (const cell of idleBoardData) {
+      if (!cell.rect) continue;
+      rectGrid.set(`${cell.row},${cell.col}`, cell.rect);
+      if (cell.kind) {
+        idleRegions.push({
+          group: cell.kind,
+          x: cell.rect.x + cell.rect.width * 0.25,
+          y: cell.rect.y + cell.rect.height * 0.25,
+          width: cell.rect.width * 0.5,
+          height: cell.rect.height * 0.5,
+        });
+      }
+    }
+
+    for (let r = 0; r < 8; r++) {
+      for (let c = 0; c < 7; c++) {
+        const leftRect = rectGrid.get(`${r},${c}`);
+        const rightRect = rectGrid.get(`${r},${c + 1}`);
+        if (!leftRect || !rightRect) continue;
+        const gapX = leftRect.x + leftRect.width;
+        const gapW = rightRect.x - gapX;
+        if (gapW > 1) {
+          idleRegions.push({
+            group: 'socket',
+            x: gapX,
+            y: leftRect.y + leftRect.height * 0.25,
+            width: gapW,
+            height: leftRect.height * 0.5,
+          });
+        }
+      }
+    }
+
+    const idleSample = await sampleRegionsFromPng(page, framePng, idleRegions);
+    expect(idleSample.dpr).toBe(2);
+    expect(idleSample.means['socket']).toBeDefined();
+    const idleSocketLab = rgbToLab(idleSample.means['socket']);
+    const idleLabs: Record<TileKind, LabTuple> = {} as Record<TileKind, LabTuple>;
+
+    let minIdleVsSocket = Infinity;
+    for (const kind of TILE_KINDS) {
+      const rgb = idleSample.means[kind];
+      expect(rgb, `Idle board missing sampled pixels for kind "${kind}"`).toBeDefined();
+      idleLabs[kind] = rgbToLab(rgb);
+      const dE = deltaE76(idleLabs[kind], idleSocketLab);
+      if (dE < minIdleVsSocket) minIdleVsSocket = dE;
+    }
+
+    const idlePairwise: Record<string, number> = {};
+    let minIdlePairwise = Infinity;
+    for (let i = 0; i < TILE_KINDS.length; i++) {
+      for (let j = i + 1; j < TILE_KINDS.length; j++) {
+        const a = TILE_KINDS[i];
+        const b = TILE_KINDS[j];
+        const dE = deltaE76(idleLabs[a], idleLabs[b]);
+        idlePairwise[`${a}-${b}`] = Number(dE.toFixed(2));
+        if (dE < minIdlePairwise) minIdlePairwise = dE;
+      }
+    }
+
+    console.log(
+      '[contrast:idle]',
+      JSON.stringify({
+        socketLab: formatLab(idleSocketLab),
+        tileLabs: Object.fromEntries(TILE_KINDS.map((k) => [k, formatLab(idleLabs[k])])),
+        vsSocket: Object.fromEntries(
+          TILE_KINDS.map((k) => [k, Number(deltaE76(idleLabs[k], idleSocketLab).toFixed(2))]),
+        ),
+        minVsSocket: Number(minIdleVsSocket.toFixed(2)),
+        pairwise: idlePairwise,
+        minPairwise: Number(minIdlePairwise.toFixed(2)),
+      }),
+    );
+
+    expect(minIdlePairwise, 'Idle pairwise DeltaE76 across all 5 paw types').toBeGreaterThanOrEqual(
+      18.0,
+    );
+    expect(minIdleVsSocket, 'Idle paw vs socket DeltaE76').toBeGreaterThanOrEqual(22.0);
 
     // -----------------------------------------------------------------------
     // Check 2 — Pointer/Touch Tile Swap + Mid-Flip Reverse Coat Reveal
@@ -668,8 +1036,114 @@ test.describe('Кото-Лапки / Three Cats Gacha — Mobile Portrait WebGL 
     const midFlipState = await page.evaluate(() => window.__GAME_DEBUG__!.getFlipState());
     expect(midFlipState.activeFlipCount).toBeGreaterThan(0);
     expect(midFlipState.maxFlipAngleRad).toBeGreaterThanOrEqual(Math.PI * 0.85);
+    expect(midFlipState.flippedCoords.length).toBeGreaterThan(0);
 
-    await capturePng(page, '02_mid_flip.png');
+    const midFlipLayout = await assertPlayLayoutBounds(page, 'L1_RU_midFlip');
+    expect(
+      Math.abs(midFlipLayout.hudHeight - idleLayout.hudHeight),
+      `#play-hud height jumped between idle (${idleLayout.hudHeight}) and mid-flip (${midFlipLayout.hudHeight})`,
+    ).toBeLessThanOrEqual(1);
+
+    const midFlipPng = await capturePng(page, '02_mid_flip.png');
+
+    // Programmatic contrast check on 02_mid_flip.png (flipped tiles vs socket) & all 5 back textures
+    const midFlipRegions: SampleRegion[] = [];
+    const flippedGroups: string[] = [];
+    for (let i = 0; i < midFlipState.flippedCoords.length; i++) {
+      const coord = midFlipState.flippedCoords[i];
+      const r = rectGrid.get(`${coord.row},${coord.col}`);
+      expect(r, `Missing rect for flipped coord (${coord.row},${coord.col})`).toBeDefined();
+      const group = `flip_${i}`;
+      flippedGroups.push(group);
+      midFlipRegions.push({
+        group,
+        x: r!.x + r!.width * 0.25,
+        y: r!.y + r!.height * 0.25,
+        width: r!.width * 0.5,
+        height: r!.height * 0.5,
+      });
+    }
+
+    for (let r = 0; r < 8; r++) {
+      for (let c = 0; c < 7; c++) {
+        const nearFlip = midFlipState.flippedCoords.some(
+          (fc) => Math.abs(fc.row - r) <= 1 && (Math.abs(fc.col - c) <= 1 || Math.abs(fc.col - (c + 1)) <= 1),
+        );
+        if (nearFlip) continue;
+        const leftRect = rectGrid.get(`${r},${c}`);
+        const rightRect = rectGrid.get(`${r},${c + 1}`);
+        if (!leftRect || !rightRect) continue;
+        const gapX = leftRect.x + leftRect.width;
+        const gapW = rightRect.x - gapX;
+        if (gapW > 1) {
+          midFlipRegions.push({
+            group: 'socket',
+            x: gapX,
+            y: leftRect.y + leftRect.height * 0.25,
+            width: gapW,
+            height: leftRect.height * 0.5,
+          });
+        }
+      }
+    }
+
+    const midFlipSample = await sampleRegionsFromPng(page, midFlipPng, midFlipRegions);
+    expect(midFlipSample.means['socket']).toBeDefined();
+    const midFlipSocketLab = rgbToLab(midFlipSample.means['socket']);
+    const flippedVsSocket: Record<string, number> = {};
+    let minFlippedVsSocket = Infinity;
+    for (let i = 0; i < flippedGroups.length; i++) {
+      const group = flippedGroups[i];
+      const coord = midFlipState.flippedCoords[i];
+      const rgb = midFlipSample.means[group];
+      expect(rgb, `Missing sampled pixels for ${group}`).toBeDefined();
+      const dE = deltaE76(rgbToLab(rgb), midFlipSocketLab);
+      flippedVsSocket[`(${coord.row},${coord.col})`] = Number(dE.toFixed(2));
+      if (dE < minFlippedVsSocket) minFlippedVsSocket = dE;
+    }
+    expect(minFlippedVsSocket, 'Mid-flip tile interior vs socket DeltaE76').toBeGreaterThanOrEqual(
+      18.0,
+    );
+
+    const backSwatchRgbs = await page.evaluate(() => window.__GAME_DEBUG__!.getBackSwatchRgbs());
+    const backLabs: Record<TileKind, LabTuple> = {} as Record<TileKind, LabTuple>;
+    let minBackVsSocket = Infinity;
+    for (const kind of TILE_KINDS) {
+      backLabs[kind] = rgbToLab(backSwatchRgbs[kind]);
+      const dE = deltaE76(backLabs[kind], midFlipSocketLab);
+      if (dE < minBackVsSocket) minBackVsSocket = dE;
+    }
+
+    const backPairwise: Record<string, number> = {};
+    let minBackPairwise = Infinity;
+    for (let i = 0; i < TILE_KINDS.length; i++) {
+      for (let j = i + 1; j < TILE_KINDS.length; j++) {
+        const a = TILE_KINDS[i];
+        const b = TILE_KINDS[j];
+        const dE = deltaE76(backLabs[a], backLabs[b]);
+        backPairwise[`${a}-${b}`] = Number(dE.toFixed(2));
+        if (dE < minBackPairwise) minBackPairwise = dE;
+      }
+    }
+
+    console.log(
+      '[contrast:midflip-and-backs]',
+      JSON.stringify({
+        midFlipSocketLab: formatLab(midFlipSocketLab),
+        flippedVsSocket,
+        minFlippedVsSocket: Number(minFlippedVsSocket.toFixed(2)),
+        backLabs: Object.fromEntries(TILE_KINDS.map((k) => [k, formatLab(backLabs[k])])),
+        backVsSocket: Object.fromEntries(
+          TILE_KINDS.map((k) => [k, Number(deltaE76(backLabs[k], midFlipSocketLab).toFixed(2))]),
+        ),
+        minBackVsSocket: Number(minBackVsSocket.toFixed(2)),
+        backPairwise,
+        minBackPairwise: Number(minBackPairwise.toFixed(2)),
+      }),
+    );
+
+    expect(minBackVsSocket, 'All 5 back textures vs socket DeltaE76').toBeGreaterThanOrEqual(18.0);
+    expect(minBackPairwise, 'All 5 back textures pairwise DeltaE76').toBeGreaterThanOrEqual(18.0);
 
     await page.evaluate(() => window.__GAME_DEBUG__!.setFlipHold(false));
     await page.waitForFunction(
@@ -725,6 +1199,12 @@ test.describe('Кото-Лапки / Three Cats Gacha — Mobile Portrait WebGL 
     expect(afterAbilitySnap.level.score).toBeGreaterThan(beforeAbilitySnap.level.score);
     expect(afterAbilitySnap.level.movesLeft).toBe(beforeAbilitySnap.level.movesLeft);
     expect(afterAbilitySnap.abilityCharges['cat_tabby']).toBe(0);
+
+    const afterAbilityLayout = await assertPlayLayoutBounds(page, 'L1_RU_afterAbility');
+    expect(
+      Math.abs(afterAbilityLayout.hudHeight - idleLayout.hudHeight),
+      `#play-hud height changed at score=${afterAbilitySnap.level.score} (idle=${idleLayout.hudHeight}, afterAbility=${afterAbilityLayout.hudHeight})`,
+    ).toBeLessThanOrEqual(1);
 
     // -----------------------------------------------------------------------
     // Check 4 — Simulated Yandex Ad -> Spin -> Spinning Roulette Wheel -> Reveal
@@ -905,7 +1385,7 @@ test.describe('Кото-Лапки / Three Cats Gacha — Mobile Portrait WebGL 
     expect(postReturnMetrics.drawCalls).toBeGreaterThan(0);
     expect(postReturnMetrics.width).toBeGreaterThan(0);
 
-    await assertPlayLayoutBounds(page);
+    await assertPlayLayoutBounds(page, 'L1_EN');
     await assertNoRawTranslationKeys(page);
     await capturePng(page, '08_board_en.png');
 
@@ -914,7 +1394,7 @@ test.describe('Кото-Лапки / Three Cats Gacha — Mobile Portrait WebGL 
     await expect(page.locator('html')).toHaveAttribute('lang', 'ru');
     await expect(page.locator('#top-header')).toContainText('Кото-Лапки');
     await expect(page.getByTestId('nav-play')).toContainText('Игра');
-    await assertPlayLayoutBounds(page);
+    await assertPlayLayoutBounds(page, 'L1_RU_return');
     await assertNoRawTranslationKeys(page);
 
     expect(pageErrors).toEqual([]);
@@ -1140,14 +1620,14 @@ test.describe('Кото-Лапки / Three Cats Gacha — Mobile Portrait WebGL 
     await assertVisibleImagesLoaded(page, '#play-hud');
     await assertVisibleImagesLoaded(page, '#ability-dock');
     await assertVisibleImagesLoaded(page, '#bottom-nav');
-    await assertPlayLayoutBounds(page);
+    await assertPlayLayoutBounds(page, 'L5_RU');
     await assertNoRawTranslationKeys(page);
 
     // Switch to EN and re-verify Level 5 4-objective HUD + home-bonus-badge bounds
     await page.getByTestId('lang-toggle').click();
     await expect(page.locator('html')).toHaveAttribute('lang', 'en');
     await expect(page.getByTestId('home-bonus-badge')).toBeVisible();
-    await assertPlayLayoutBounds(page);
+    await assertPlayLayoutBounds(page, 'L5_EN');
     await assertNoRawTranslationKeys(page);
 
     expect(pageErrors).toEqual([]);

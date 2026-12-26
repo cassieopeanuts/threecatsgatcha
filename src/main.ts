@@ -41,6 +41,7 @@ export interface GameDebugApi {
   setFastMode(enabled: boolean): void;
   getWebGLMetrics(): WebGLMetrics;
   areTexturesReady(): boolean;
+  getBackSwatchRgbs(): Record<TileKind, [number, number, number]>;
   getRouletteState(): RouletteDebugState;
 }
 
@@ -649,6 +650,7 @@ window.__GAME_DEBUG__ = {
   },
   getWebGLMetrics: () => boardScene.getWebGLMetrics(),
   areTexturesReady: () => boardScene.areTexturesReady(),
+  getBackSwatchRgbs: () => boardScene.getBackSwatchRgbs(),
   getRouletteState: () => rouletteWheel.getState(),
 };
 

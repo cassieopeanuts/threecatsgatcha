@@ -30,6 +30,7 @@ export interface FlipStateSnapshot {
   activeFlipCount: number;
   maxFlipAngleRad: number;
   flippedKinds: TileKind[];
+  flippedCoords: CellCoord[];
 }
 
 export interface WebGLMetrics {
@@ -248,7 +249,7 @@ export class BoardScene3D {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 0.92;
+    this.renderer.toneMappingExposure = 1.0;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 
     const canvas = this.renderer.domElement;
@@ -273,7 +274,7 @@ export class BoardScene3D {
     this.envTarget = this.pmremGenerator.fromScene(roomEnv, 0.04);
     roomEnv.dispose();
     this.scene.environment = this.envTarget.texture;
-    this.scene.environmentIntensity = 0.32;
+    this.scene.environmentIntensity = 0.28;
 
     this.setupLighting();
 
@@ -310,18 +311,18 @@ export class BoardScene3D {
   }
 
   private setupLighting(): void {
-    const hemi = new THREE.HemisphereLight('#fff9f2', '#d3a296', 0.50);
+    const hemi = new THREE.HemisphereLight('#ffffff', '#6e5854', 0.54);
     this.scene.add(hemi);
 
-    const keyLight = new THREE.DirectionalLight('#fff4e0', 0.86);
+    const keyLight = new THREE.DirectionalLight('#fff9f0', 0.88);
     keyLight.position.set(4.2, 5.5, 8.5);
     this.scene.add(keyLight);
 
-    const rimLight = new THREE.DirectionalLight('#d8eeff', 0.48);
+    const rimLight = new THREE.DirectionalLight('#dceeff', 0.46);
     rimLight.position.set(-4.8, 4.2, -3.4);
     this.scene.add(rimLight);
 
-    const warmFill = new THREE.DirectionalLight('#ffd5b8', 0.28);
+    const warmFill = new THREE.DirectionalLight('#ffe6d6', 0.22);
     warmFill.position.set(0.6, -4.6, 6.8);
     this.scene.add(warmFill);
   }
@@ -358,79 +359,79 @@ export class BoardScene3D {
 
     // Soft warm glow halo behind the board tray
     const glowTexture = this.createTrayGlowTexture();
-    const glowPlaneGeo = new THREE.PlaneGeometry(boardW + 1.08, boardH + 1.08);
+    const glowPlaneGeo = new THREE.PlaneGeometry(boardW + 0.76, boardH + 0.76);
     const glowMat = new THREE.MeshBasicMaterial({
       map: glowTexture,
       transparent: true,
-      opacity: 0.54,
+      opacity: 0.38,
       depthWrite: false,
     });
     const glowMesh = new THREE.Mesh(glowPlaneGeo, glowMat);
     glowMesh.position.set(0, 0, -0.425);
     this.boardGroup.add(glowMesh);
 
-    // Outer rounded pastel biscuit-cream tray frame
-    const trayGeo = new RoundedBoxGeometry(boardW + 0.56, boardH + 0.56, 0.24, 4, 0.28);
+    // Outer rounded pastel biscuit-cream tray frame (8.32 x 8.32 -> trayHalf = 4.16)
+    const trayGeo = new RoundedBoxGeometry(boardW + 0.32, boardH + 0.32, 0.24, 4, 0.20);
     const trayMat = new THREE.MeshPhysicalMaterial({
-      color: new THREE.Color('#f4d6c6'),
-      roughness: 0.32,
+      color: new THREE.Color('#f4ddd3'),
+      roughness: 0.34,
       metalness: 0.02,
-      clearcoat: 0.50,
-      clearcoatRoughness: 0.18,
-      sheen: 0.26,
-      sheenRoughness: 0.36,
-      sheenColor: new THREE.Color('#ffc4d4'),
-      specularIntensity: 0.72,
-      specularColor: new THREE.Color('#fff0db'),
-      envMapIntensity: 0.48,
+      clearcoat: 0.44,
+      clearcoatRoughness: 0.20,
+      sheen: 0.20,
+      sheenRoughness: 0.38,
+      sheenColor: new THREE.Color('#ffdce6'),
+      specularIntensity: 0.64,
+      specularColor: new THREE.Color('#fff4ea'),
+      envMapIntensity: 0.42,
     });
     const trayMesh = new THREE.Mesh(trayGeo, trayMat);
     trayMesh.position.set(0, 0, -0.30);
     this.boardGroup.add(trayMesh);
 
-    // Subtle warm luminous rim accent framing the inner bed
-    const rimAccentGeo = new RoundedBoxGeometry(boardW + 0.28, boardH + 0.28, 0.05, 3, 0.20);
+    // Subtle warm luminous rim accent framing the inner espresso bed
+    const rimAccentGeo = new RoundedBoxGeometry(boardW + 0.16, boardH + 0.16, 0.04, 3, 0.15);
     const rimAccentMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color('#ffe5c8'),
+      color: new THREE.Color('#f0d5c8'),
       transparent: true,
-      opacity: 0.34,
+      opacity: 0.22,
       depthWrite: false,
     });
     const rimAccentMesh = new THREE.Mesh(rimAccentGeo, rimAccentMat);
-    rimAccentMesh.position.set(0, 0, -0.205);
+    rimAccentMesh.position.set(0, 0, -0.195);
     this.boardGroup.add(rimAccentMesh);
 
-    // Inner recessed warm cocoa-rose macaron bed so cream fur toes pop clearly
-    const innerGeo = new RoundedBoxGeometry(boardW + 0.2, boardH + 0.2, 0.08, 3, 0.18);
+    // Inner recessed neutral dark espresso-cocoa bed so all 5 paw palettes pop clearly
+    const innerGeo = new RoundedBoxGeometry(boardW + 0.10, boardH + 0.10, 0.08, 3, 0.13);
     const innerMat = new THREE.MeshPhysicalMaterial({
-      color: new THREE.Color('#c8998f'),
-      roughness: 0.60,
+      color: new THREE.Color('#2b211f'),
+      roughness: 0.74,
       metalness: 0.01,
-      clearcoat: 0.12,
-      clearcoatRoughness: 0.36,
-      envMapIntensity: 0.32,
+      clearcoat: 0.06,
+      clearcoatRoughness: 0.42,
+      envMapIntensity: 0.18,
     });
     const innerMesh = new THREE.Mesh(innerGeo, innerMat);
     innerMesh.position.set(0, 0, -0.20);
     this.boardGroup.add(innerMesh);
 
-    // Alternating warm macaron cell sockets + grounded contact shadow discs
+    // Alternating neutral espresso-cocoa cell sockets + grounded contact shadow discs
     const socketGeo = new RoundedBoxGeometry(0.86, 0.86, 0.024, 2, 0.15);
     const socketMatEven = new THREE.MeshPhysicalMaterial({
-      color: new THREE.Color('#e2bbb2'),
-      roughness: 0.54,
+      color: new THREE.Color('#3b2e2b'),
+      roughness: 0.68,
       metalness: 0.01,
-      clearcoat: 0.12,
-      clearcoatRoughness: 0.32,
-      envMapIntensity: 0.30,
+      clearcoat: 0.08,
+      clearcoatRoughness: 0.38,
+      envMapIntensity: 0.18,
     });
     const socketMatOdd = new THREE.MeshPhysicalMaterial({
-      color: new THREE.Color('#d3a69c'),
-      roughness: 0.54,
+      color: new THREE.Color('#332724'),
+      roughness: 0.68,
       metalness: 0.01,
-      clearcoat: 0.12,
-      clearcoatRoughness: 0.32,
-      envMapIntensity: 0.30,
+      clearcoat: 0.08,
+      clearcoatRoughness: 0.38,
+      envMapIntensity: 0.18,
     });
 
     for (let r = 0; r < this.rows; r++) {
@@ -1294,29 +1295,37 @@ export class BoardScene3D {
     this.flipHold = holdAtPi;
   }
 
+  public getBackSwatchRgbs(): Record<TileKind, [number, number, number]> {
+    return this.pawMaterials.textures.getBackSwatchRgbs();
+  }
+
   public getFlipState(): FlipStateSnapshot {
     if (this.phase.type !== 'flip') {
       return {
         activeFlipCount: 0,
         maxFlipAngleRad: 0,
         flippedKinds: [],
+        flippedCoords: [],
       };
     }
 
     let maxFlipAngleRad = 0;
     const kinds = new Set<TileKind>();
+    const flippedCoords: CellCoord[] = [];
 
     for (const entry of this.phase.flips) {
       if (entry.angleRad > maxFlipAngleRad) {
         maxFlipAngleRad = entry.angleRad;
       }
       kinds.add(entry.kind);
+      flippedCoords.push({ row: entry.tile.row, col: entry.tile.col });
     }
 
     return {
       activeFlipCount: this.phase.flips.length,
       maxFlipAngleRad,
       flippedKinds: Array.from(kinds),
+      flippedCoords,
     };
   }
 
@@ -1396,18 +1405,47 @@ export class BoardScene3D {
     this.camera.aspect = aspect;
     this.camera.updateProjectionMatrix();
 
-    // Frame the full pastel tray comfortably with ~9° tilt from top-down
-    const boardSpan = Math.max(this.cols, this.rows) * CELL_SPACING + 0.92;
-    const halfSpan = boardSpan * 0.5;
-    const vFovHalfRad = THREE.MathUtils.degToRad(CAMERA_FOV_DEG * 0.5);
-    const hFovHalfRad = Math.atan(Math.tan(vFovHalfRad) * Math.max(aspect, 0.5));
-
-    const distV = halfSpan / Math.tan(vFovHalfRad);
-    const distH = halfSpan / Math.tan(hFovHalfRad);
-    const dist = Math.max(distV, distH) * 1.06;
+    // Analytical framing for the full pastel tray (trayHalf = 4.16 for 8x8) at ~9° tilt,
+    // accounting for foreshortening of nearest tray corners, tangent edges, and edge flipped tiles.
+    const trayHalf = (Math.max(this.cols, this.rows) * CELL_SPACING + 0.32) * 0.5;
+    const trayFrontZ = -0.18;
+    const trayCornerRadius = 0.20;
+    const cornerHalf = trayHalf - trayCornerRadius * (1 - Math.SQRT1_2);
 
     const tiltRad = THREE.MathUtils.degToRad(CAMERA_TILT_DEG);
-    this.camera.position.set(0, -dist * Math.sin(tiltRad), dist * Math.cos(tiltRad));
+    const sinTilt = Math.sin(tiltRad);
+    const cosTilt = Math.cos(tiltRad);
+
+    const vFovHalfRad = THREE.MathUtils.degToRad(CAMERA_FOV_DEG * 0.5);
+    const tanVFovHalf = Math.tan(vFovHalfRad);
+    const tanHFovHalf = tanVFovHalf * Math.max(aspect, 0.5);
+
+    const zNearTray = trayHalf * sinTilt + trayFrontZ * cosTilt;
+    const zNearCorner = cornerHalf * sinTilt + trayFrontZ * cosTilt;
+    const zNearTangent = (trayHalf - trayCornerRadius) * sinTilt + trayFrontZ * cosTilt;
+    const yCamTray = trayHalf * cosTilt - trayFrontZ * sinTilt;
+    const distVTray = yCamTray / tanVFovHalf + zNearTray;
+
+    const flipHalfMax =
+      (Math.max(this.cols, this.rows) - 1) * 0.5 * CELL_SPACING + 0.45 * 1.18;
+    const flipZMax = 0.64 + 0.14 * 1.18;
+    const yCamFlipBot = Math.abs(-flipHalfMax * cosTilt + flipZMax * sinTilt);
+    const zNearFlipBot = flipHalfMax * sinTilt + flipZMax * cosTilt;
+    const distVFlipBot = yCamFlipBot / tanVFovHalf + zNearFlipBot;
+
+    const yCamFlipTop = flipHalfMax * cosTilt + flipZMax * sinTilt;
+    const zNearFlipTop = -flipHalfMax * sinTilt + flipZMax * cosTilt;
+    const distVFlipTop = yCamFlipTop / tanVFovHalf + zNearFlipTop;
+
+    const distHCorner = cornerHalf / tanHFovHalf + zNearCorner;
+    const distHTangent = trayHalf / tanHFovHalf + zNearTangent;
+    const distHMid = trayHalf / tanHFovHalf + trayFrontZ * cosTilt;
+
+    const dist =
+      Math.max(distVTray, distVFlipBot, distVFlipTop, distHCorner, distHTangent, distHMid) *
+      1.012;
+
+    this.camera.position.set(0, -dist * sinTilt, dist * cosTilt);
     this.camera.lookAt(0, 0, 0);
     this.camera.updateMatrixWorld();
 
@@ -1575,7 +1613,7 @@ export class BoardScene3D {
   }
 
   private updateIdleEffects(): void {
-    this.trayGlowMat.opacity = 0.48 + Math.sin(this.totalTimeSec * 2.1) * 0.08;
+    this.trayGlowMat.opacity = 0.34 + Math.sin(this.totalTimeSec * 2.1) * 0.06;
 
     if (!this.isAnimating && this.selectedCoord && this.isValidCell(this.selectedCoord)) {
       const breath = 0.5 + 0.5 * Math.sin(this.totalTimeSec * 4.4);
