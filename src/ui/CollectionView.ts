@@ -1,4 +1,6 @@
 import { getCatAssets } from '../assets/catAssets.ts';
+import { hasReady3DModel } from '../assets/modelRegistry.ts';
+import { UI_ART_URLS } from '../assets/uiAssets.ts';
 import { GAME_CONFIG } from '../config.ts';
 import type {
   CatDefinition,
@@ -37,6 +39,13 @@ const RARITY_ORDER: Record<Rarity, number> = {
   common: 1,
 };
 
+const RARITY_BASE_STARS: Record<Rarity, number> = {
+  common: 2,
+  rare: 3,
+  sr: 4,
+  ssr: 5,
+};
+
 const TILE_NAME_KEYS: Record<TileKind, TranslationKey> = {
   sun: 'tile.sun',
   mint: 'tile.mint',
@@ -52,6 +61,7 @@ const UNLOCK_VIA_KEYS: Record<OwnedCat['unlockedVia'], TranslationKey> = {
 };
 
 let activeCollectionFilter: CollectionFilter = 'all';
+let featuredCatId: string | null = null;
 
 function escapeHtml(value: string): string {
   return value
@@ -60,6 +70,11 @@ function escapeHtml(value: string): string {
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;')
     .replaceAll("'", '&#39;');
+}
+
+function renderStars(count: number): string {
+  const clamped = Math.max(1, Math.min(5, count));
+  return `<span class="cozy-stars" aria-label="${clamped} stars">${'★'.repeat(clamped)}</span>`;
 }
 
 function formatAbilityDescription(
@@ -113,7 +128,102 @@ export function renderCollectionView(
       return a.pawUnlockTarget - b.pawUnlockTarget;
     });
 
-  const filters: Array<{ id: CollectionFilter; labelKey: TranslationKey; count: number }> = [
+  // Resolve featured hero cat sitting on the sunlit cushion stage
+  const fallbackHero =
+    CAT_CATALOG.find((c) => c.id === state.equippedCatIds[0]) ??
+    sortedCats[0] ??
+    CAT_CATALOG[0];
+  const heroCat =
+    (featuredCatId && CAT_CATALOG.find((c) => c.id === featuredCatId)) ||
+    fallbackHero;
+  featuredCatId = heroCat.id;
+
+  const heroAssets = getCatAssets(heroCat);
+  const heroOwned = state.collection[heroCat.id];
+  const heroIsOwned = Boolean(heroOwned);
+  const heroIsEquipped = state.equippedCatIds.includes(heroCat.id);
+  const heroLevel = heroOwned?.level ?? 1;
+  const heroStars = Math.min(5, RARITY_BASE_STARS[heroCat.rarity] + (heroLevel >= 4 ? 1 : 0));
+  const heroAbilityDesc = formatAbilityDescription(heroCat, heroLevel, locale);
+  const heroIs3D = hasReady3DModel(heroCat.id);
+
+  let heroActionHtml = '';
+  if (heroIsOwned && heroOwned) {
+    const isMaxLevel = heroOwned.level >= GAME_CONFIG.gacha.maxCatLevel;
+    const upgradeCost = getUpgradeShardCost(heroOwned.level);
+    const canUpgrade = canUpgradeOwnedCat(heroOwned);
+    heroActionHtml = `
+      <div class="hero-cat-meta-strip">
+        <span>${escapeHtml(t(locale, 'collection.shards', { count: heroOwned.shards }))}</span>
+        <span class="unlock-via-tag">${escapeHtml(t(locale, UNLOCK_VIA_KEYS[heroOwned.unlockedVia]))}</span>
+        <span class="model-tag ${heroIs3D ? 'is-3d' : ''}">${escapeHtml(t(locale, heroIs3D ? 'collection.model3dReady' : 'collection.model2dArt'))}</span>
+      </div>
+      <div class="hero-cat-actions">
+        <button
+          type="button"
+          class="btn-card ${heroIsEquipped ? 'btn-equipped' : 'btn-primary'}"
+          data-testid="hero-equip-btn"
+        >
+          ${escapeHtml(t(locale, heroIsEquipped ? 'collection.unequip' : 'collection.equip'))}
+        </button>
+        <button
+          type="button"
+          class="btn-card btn-secondary"
+          data-testid="hero-upgrade-btn"
+          ${canUpgrade ? '' : 'disabled'}
+        >
+          ${escapeHtml(isMaxLevel ? t(locale, 'collection.maxLevel') : t(locale, 'collection.upgrade', { cost: upgradeCost }))}
+        </button>
+        <button
+          type="button"
+          class="btn-card btn-lore-hero"
+          data-testid="hero-lore-btn"
+        >
+          ${escapeHtml(t(locale, 'lore.button'))}
+        </button>
+      </div>
+    `;
+  } else {
+    const pawCurrent = Math.min(
+      heroCat.pawUnlockTarget,
+      state.pawProgress[heroCat.id] ?? 0,
+    );
+    const pawPct = Math.min(
+      100,
+      Math.round((pawCurrent / heroCat.pawUnlockTarget) * 100),
+    );
+    heroActionHtml = `
+      <div class="paw-unlock-box">
+        <div class="paw-unlock-row">
+          <span class="locked-pill">${escapeHtml(t(locale, 'collection.locked'))}</span>
+          <span class="paw-progress-text">${escapeHtml(
+            t(locale, 'collection.pawProgress', {
+              current: pawCurrent,
+              target: heroCat.pawUnlockTarget,
+            }),
+          )}</span>
+        </div>
+        <div class="paw-progress-track">
+          <div class="paw-progress-fill paw-fill--${heroCat.element}" style="width: ${pawPct}%"></div>
+        </div>
+      </div>
+      <div class="hero-cat-actions">
+        <button
+          type="button"
+          class="btn-card btn-lore-hero"
+          data-testid="hero-lore-btn"
+        >
+          ${escapeHtml(t(locale, 'lore.button'))}
+        </button>
+      </div>
+    `;
+  }
+
+  const filters: Array<{
+    id: CollectionFilter;
+    labelKey: TranslationKey;
+    count: number;
+  }> = [
     { id: 'all', labelKey: 'collection.filter.all', count: totalCount },
     { id: 'owned', labelKey: 'collection.filter.owned', count: ownedCount },
     {
@@ -144,12 +254,9 @@ export function renderCollectionView(
       const owned = state.collection[cat.id];
       const isOwned = Boolean(owned);
       const isEquipped = state.equippedCatIds.includes(cat.id);
+      const isHero = heroCat.id === cat.id;
       const effectiveLevel = owned?.level ?? 1;
-      const breedCoatText = t(locale, 'collection.breedCoat', {
-        breed: t(locale, cat.breedKey),
-        coat: t(locale, cat.coatKey),
-      });
-      const abilityDesc = formatAbilityDescription(cat, effectiveLevel, locale);
+      const stars = Math.min(5, RARITY_BASE_STARS[cat.rarity] + (effectiveLevel >= 4 ? 1 : 0));
 
       const pawCurrent = Math.min(
         cat.pawUnlockTarget,
@@ -160,163 +267,170 @@ export function renderCollectionView(
         Math.round((pawCurrent / cat.pawUnlockTarget) * 100),
       );
 
-      let footerHtml = '';
-      if (isOwned && owned) {
-        const isMaxLevel = owned.level >= GAME_CONFIG.gacha.maxCatLevel;
-        const upgradeCost = getUpgradeShardCost(owned.level);
-        const canUpgrade = canUpgradeOwnedCat(owned);
-
-        footerHtml = `
-          <div class="cat-owned-meta">
-            <span>${escapeHtml(
-              t(locale, 'collection.level', {
-                level: owned.level,
-                max: GAME_CONFIG.gacha.maxCatLevel,
-              }),
-            )}</span>
-            <span>${escapeHtml(
-              t(locale, 'collection.shards', { count: owned.shards }),
-            )}</span>
-            <span class="unlock-via-tag">${escapeHtml(
-              t(locale, UNLOCK_VIA_KEYS[owned.unlockedVia]),
-            )}</span>
-          </div>
-          <div class="cat-card-actions">
-            <button
-              type="button"
-              class="btn-card ${isEquipped ? 'btn-equipped' : 'btn-primary'}"
-              data-testid="equip-btn-${cat.id}"
-            >
-              ${escapeHtml(
-                t(
-                  locale,
-                  isEquipped ? 'collection.unequip' : 'collection.equip',
-                ),
-              )}
-            </button>
-            <button
-              type="button"
-              class="btn-card btn-secondary"
-              data-testid="upgrade-btn-${cat.id}"
-              ${canUpgrade ? '' : 'disabled'}
-            >
-              ${escapeHtml(
-                isMaxLevel
-                  ? t(locale, 'collection.maxLevel')
-                  : t(locale, 'collection.upgrade', { cost: upgradeCost }),
-              )}
-            </button>
-          </div>
-        `;
-      } else {
-        footerHtml = `
-          <div class="paw-unlock-box">
-            <div class="paw-unlock-row">
-              <span class="locked-pill">${escapeHtml(t(locale, 'collection.locked'))}</span>
-              <span class="paw-progress-text">${escapeHtml(
-                t(locale, 'collection.pawProgress', {
-                  current: pawCurrent,
-                  target: cat.pawUnlockTarget,
-                }),
-              )}</span>
-            </div>
-            <div class="paw-progress-track">
-              <div class="paw-progress-fill paw-fill--${cat.element}" style="width: ${pawPct}%"></div>
-            </div>
-          </div>
-        `;
-      }
-
       return `
         <article
-          class="panel-card cat-card cat-card--${cat.rarity} cat-card--el-${cat.element} cat-card--${cat.id} ${isOwned ? 'is-owned' : 'is-locked'} ${isEquipped ? 'is-equipped' : ''}"
+          class="cozy-cat-tile cozy-cat-tile--${cat.rarity} cozy-cat-tile--el-${cat.element} ${isOwned ? 'is-owned' : 'is-locked'} ${isEquipped ? 'is-equipped' : ''} ${isHero ? 'is-hero' : ''}"
           data-testid="cat-card-${cat.id}"
         >
-          <div class="cat-card-head">
-            <button
-              type="button"
-              class="cat-portrait-frame cat-portrait-frame--btn cat-portrait-frame--${cat.element} cat-portrait-frame--${cat.rarity} ${isOwned ? '' : 'is-frosted'}"
-              data-testid="cat-lore-btn-${cat.id}"
-              title="${escapeHtml(t(locale, 'lore.button'))}"
-            >
+          <button
+            type="button"
+            class="cozy-tile-select-btn"
+            data-testid="cat-select-${cat.id}"
+            aria-label="${escapeHtml(t(locale, cat.nameKey))}"
+          >
+            <div class="cozy-tile-frame cozy-tile-frame--${cat.element} ${isOwned ? '' : 'is-frosted'}">
               <img
-                class="cat-portrait-img"
+                class="cozy-tile-img"
                 src="${assets.characterUrl}"
                 alt="${escapeHtml(t(locale, cat.nameKey))}"
-                width="82"
-                height="104"
+                width="74"
+                height="92"
               />
+              ${isEquipped ? '<span class="cozy-tile-eq" aria-hidden="true">✓</span>' : ''}
+              ${isOwned ? `<span class="cozy-tile-lv">Lv.${effectiveLevel}</span>` : '<span class="cozy-tile-lock" aria-hidden="true">🔒</span>'}
               <img
-                class="cat-corner-paw"
+                class="cozy-tile-paw"
                 src="${assets.pawFrontUrl}"
                 alt=""
-                width="26"
-                height="26"
+                width="20"
+                height="20"
               />
-              ${isOwned ? '' : '<span class="cat-lock-badge" aria-hidden="true">🔒</span>'}
-            </button>
-            <div class="cat-head-info">
-              <div class="cat-title-row">
-                <span class="cat-badge rarity-${cat.rarity}">${escapeHtml(cat.symbol)}</span>
-                <h3 class="cat-card-name">${escapeHtml(t(locale, cat.nameKey))}</h3>
-                ${
-                  isEquipped
-                    ? `<span class="equipped-chip">${escapeHtml(t(locale, 'collection.equipped'))}</span>`
-                    : ''
-                }
-                <button
+            </div>
+            <div class="cozy-tile-name">${escapeHtml(t(locale, cat.nameKey))}</div>
+            ${
+              isOwned
+                ? renderStars(stars)
+                : `<div class="cozy-tile-prog"><span class="paw-fill--${cat.element}" style="width: ${pawPct}%"></span></div>`
+            }
+          </button>
+
+          <div class="cozy-tile-mini-actions">
+            ${
+              isOwned && owned
+                ? `<button
+                    type="button"
+                    class="cozy-mini-btn ${isEquipped ? 'is-eq' : ''}"
+                    data-testid="equip-btn-${cat.id}"
+                  >${escapeHtml(t(locale, isEquipped ? 'collection.unequip' : 'collection.equip'))}</button>`
+                : ''
+            }
+            <button
+              type="button"
+              class="cozy-mini-btn cozy-mini-btn--lore"
+              data-testid="cat-lore-chip-${cat.id}"
+            >${escapeHtml(t(locale, 'lore.button'))}</button>
+          </div>
+          ${
+            isOwned && owned
+              ? `<button
                   type="button"
-                  class="lore-chip-btn"
-                  data-testid="cat-lore-chip-${cat.id}"
-                >
-                  ${escapeHtml(t(locale, 'lore.button'))}
-                </button>
-              </div>
-              <div class="cat-rarity-row">
-                <span class="rarity-label rarity-label--${cat.rarity}">${escapeHtml(t(locale, RARITY_KEYS[cat.rarity]))}</span>
-                <span>&middot;</span>
-                <img class="mini-paw-img" src="${assets.pawFrontUrl}" alt="" width="15" height="15" />
-                <span>${escapeHtml(t(locale, TILE_NAME_KEYS[cat.element]))}</span>
-              </div>
-              <div class="cat-breed-coat">${escapeHtml(breedCoatText)}</div>
-              <p class="cat-tagline">${escapeHtml(t(locale, cat.taglineKey))}</p>
-            </div>
-          </div>
-
-          <div class="cat-ability-box">
-            <div class="cat-ability-title">
-              <span>${escapeHtml(t(locale, 'collection.activeLabel'))}:</span>
-              <strong>${escapeHtml(t(locale, cat.ability.nameKey))}</strong>
-              <span class="charge-chip">⚡${cat.ability.active.chargeCost}</span>
-            </div>
-            <div class="cat-ability-desc">${escapeHtml(abilityDesc)}</div>
-          </div>
-
-          ${footerHtml}
+                  class="sr-only"
+                  data-testid="upgrade-btn-${cat.id}"
+                  ${canUpgradeOwnedCat(owned) ? '' : 'disabled'}
+                >${escapeHtml(t(locale, 'collection.upgrade', { cost: getUpgradeShardCost(owned.level) }))}</button>`
+              : ''
+          }
+          <button
+            type="button"
+            class="sr-only"
+            data-testid="cat-lore-btn-${cat.id}"
+          >${escapeHtml(t(locale, 'lore.button'))}</button>
         </article>
       `;
     })
     .join('');
 
   container.innerHTML = `
-    <div class="tab-scroll-inner">
-      <div class="collection-header-bar">
-        <h2 class="section-heading">${escapeHtml(
-          t(locale, 'collection.title', {
-            owned: ownedCount,
-            total: totalCount,
-          }),
-        )}</h2>
+    <div class="tab-scroll-inner collection-cozy-inner">
+      <div class="cozy-ribbon-banner cozy-ribbon-banner--wood">
+        <span class="ribbon-ear ribbon-ear--left" aria-hidden="true"></span>
+        <span class="ribbon-ear ribbon-ear--right" aria-hidden="true"></span>
+        <span class="ribbon-paw" aria-hidden="true">🐾</span>
+        <span class="ribbon-text">${escapeHtml(t(locale, 'nav.collection'))}</span>
+        <span class="ribbon-paw" aria-hidden="true">🐾</span>
       </div>
-      <div class="collection-filter-bar" data-testid="collection-filters">
-        ${filtersHtml}
-      </div>
-      <div class="collection-grid">
-        ${cardsHtml}
+
+      <section
+        class="cozy-hero-card cozy-wood-frame cozy-hero-card--${heroCat.rarity}"
+        data-testid="collection-hero-card"
+      >
+        <div
+          class="cozy-hero-stage"
+          style="background-image: url('${UI_ART_URLS.collectionHeroBg}')"
+        >
+          <div class="cozy-hero-top-left">
+            <span class="cozy-hero-name-pill">${escapeHtml(t(locale, heroCat.nameKey))}</span>
+            ${renderStars(heroStars)}
+          </div>
+          <div class="cozy-hero-top-right">
+            <span class="cozy-hero-lv-pill">🐾 ${escapeHtml(t(locale, 'collection.level', { level: heroLevel, max: GAME_CONFIG.gacha.maxCatLevel }))}</span>
+            <span class="cozy-hero-skill-pill">
+              <img src="${heroAssets.pawFrontUrl}" alt="" width="14" height="14" />
+              ${escapeHtml(t(locale, heroCat.ability.nameKey))}
+            </span>
+          </div>
+
+          <img
+            class="cozy-hero-cat-img ${heroIsOwned ? '' : 'is-locked-silhouette'}"
+            src="${heroAssets.characterUrl}"
+            alt="${escapeHtml(t(locale, heroCat.nameKey))}"
+          />
+
+          <div class="cozy-hero-bottom-left">
+            <span class="cozy-hero-rarity-pill rarity-${heroCat.rarity}">
+              ${escapeHtml(t(locale, RARITY_KEYS[heroCat.rarity]))} · ${escapeHtml(t(locale, TILE_NAME_KEYS[heroCat.element]))}
+            </span>
+          </div>
+          <div class="cozy-hero-bottom-right">
+            ${
+              heroIsEquipped
+                ? `<span class="cozy-hero-eq-pill">✓ ${escapeHtml(t(locale, 'collection.heroEquipped'))}</span>`
+                : `<span class="cozy-hero-eq-pill is-idle">${escapeHtml(t(locale, 'collection.heroFeatured'))}</span>`
+            }
+          </div>
+        </div>
+
+        <div class="cozy-hero-footer">
+          <div class="cozy-hero-ability-desc">${escapeHtml(heroAbilityDesc)}</div>
+          ${heroActionHtml}
+        </div>
+      </section>
+
+      <div class="cozy-wood-frame collection-roster-panel">
+        <div class="collection-header-bar">
+          <h2 class="section-heading">${escapeHtml(
+            t(locale, 'collection.title', {
+              owned: ownedCount,
+              total: totalCount,
+            }),
+          )}</h2>
+        </div>
+        <div class="collection-filter-bar" data-testid="collection-filters">
+          ${filtersHtml}
+        </div>
+        <div class="cozy-cat-grid">
+          ${cardsHtml}
+        </div>
       </div>
     </div>
   `;
 
+  // Hero card actions
+  container
+    .querySelector<HTMLButtonElement>('[data-testid="hero-equip-btn"]')
+    ?.addEventListener('click', () => {
+      if (heroIsOwned) {
+        actions.onEquipToggle(heroCat.id, heroIsEquipped);
+      }
+    });
+  container
+    .querySelector<HTMLButtonElement>('[data-testid="hero-upgrade-btn"]')
+    ?.addEventListener('click', () => actions.onUpgrade(heroCat.id));
+  container
+    .querySelector<HTMLButtonElement>('[data-testid="hero-lore-btn"]')
+    ?.addEventListener('click', () => actions.onOpenLore?.(heroCat.id));
+
+  // Filters
   for (const f of filters) {
     container
       .querySelector<HTMLButtonElement>(
@@ -328,7 +442,15 @@ export function renderCollectionView(
       });
   }
 
+  // Grid interactions
   for (const cat of sortedCats) {
+    container
+      .querySelector<HTMLButtonElement>(`[data-testid="cat-select-${cat.id}"]`)
+      ?.addEventListener('click', () => {
+        featuredCatId = cat.id;
+        renderCollectionView(container, state, actions);
+      });
+
     const openLore = () => actions.onOpenLore?.(cat.id);
     container
       .querySelector<HTMLButtonElement>(`[data-testid="cat-lore-btn-${cat.id}"]`)

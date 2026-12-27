@@ -1,6 +1,7 @@
 import { SimulatedYandexAdsAdapter } from './ads/simulatedYandexAdapter.ts';
 import { CHAR_ASSET_URLS, PAW_ASSET_URLS } from './assets/catAssets.ts';
 import { HOME_ITEM_URLS } from './assets/homeAssets.ts';
+import { UI_ART_URLS } from './assets/uiAssets.ts';
 import { sfx } from './audio/sfx.ts';
 import { GAME_CONFIG } from './config.ts';
 import { findValidMoves } from './core/board.ts';
@@ -19,7 +20,10 @@ import { createAdOverlayPresenter } from './ui/AdOverlayModal.ts';
 import { renderCatDetailModal } from './ui/CatDetailModal.ts';
 import { CatHomeViewController } from './ui/CatHomeView.ts';
 import { renderCollectionView } from './ui/CollectionView.ts';
-import { renderGachaView } from './ui/GachaView.ts';
+import {
+  type GachaDisplayMode,
+  renderGachaView,
+} from './ui/GachaView.ts';
 import { renderHelpModal } from './ui/HelpModal.ts';
 import {
   renderAbilityDock,
@@ -74,15 +78,17 @@ appRoot.innerHTML = `
   <div class="app-shell">
     <header id="top-header" class="top-header"></header>
     <main id="main-content" class="main-content">
-      <section id="tab-play" class="tab-panel tab-play">
+      <section id="tab-play" class="tab-panel tab-play" style="--play-attic-bg: url('${UI_ART_URLS.playAtticBg}')">
         <div id="play-hud" class="play-hud"></div>
         <div class="board-stage">
           <div id="board-canvas-host" class="board-canvas-host"></div>
+          <div id="energy-trails-layer" class="energy-trails-layer" aria-hidden="true"></div>
         </div>
         <div id="ability-dock" class="ability-dock"></div>
       </section>
       <section id="tab-gacha" class="tab-panel tab-gacha is-hidden">
         <div class="tab-scroll-inner gacha-tab-inner">
+          <div id="gacha-machine-host" class="gacha-machine-host"></div>
           <div id="roulette-wheel-host" class="roulette-wheel-host"></div>
           <div id="gacha-controls-host" class="gacha-controls-host"></div>
           <div id="gacha-results-host" class="gacha-results-host"></div>
@@ -131,8 +137,10 @@ const topHeaderEl = appRoot.querySelector<HTMLElement>('#top-header')!;
 const tabPlayEl = appRoot.querySelector<HTMLElement>('#tab-play')!;
 const playHudEl = appRoot.querySelector<HTMLElement>('#play-hud')!;
 const boardCanvasHostEl = appRoot.querySelector<HTMLElement>('#board-canvas-host')!;
+const energyTrailsLayerEl = appRoot.querySelector<HTMLElement>('#energy-trails-layer')!;
 const abilityDockEl = appRoot.querySelector<HTMLElement>('#ability-dock')!;
 const tabGachaEl = appRoot.querySelector<HTMLElement>('#tab-gacha')!;
+const gachaMachineHostEl = appRoot.querySelector<HTMLElement>('#gacha-machine-host')!;
 const rouletteWheelHostEl = appRoot.querySelector<HTMLElement>('#roulette-wheel-host')!;
 const gachaControlsHostEl = appRoot.querySelector<HTMLElement>('#gacha-controls-host')!;
 const gachaResultsHostEl = appRoot.querySelector<HTMLElement>('#gacha-results-host')!;
@@ -330,14 +338,91 @@ function buildHomeBonusToast(state: GameSnapshot): string {
   return t(locale, 'hud.homeBonusDetail', { summary: parts.join(' · ') });
 }
 
+let gachaDisplayMode: GachaDisplayMode = 'machine';
+let isMachineAnimating = false;
+let machineAnimTimerId: number | null = null;
+
+function spawnMatchEnergyTrails(steps: NonNullable<GameSnapshot['lastSwapResult']>['steps']): void {
+  const stageRect = energyTrailsLayerEl.getBoundingClientRect();
+  if (stageRect.width <= 0 || stageRect.height <= 0) return;
+
+  const targetX = stageRect.width * 0.5;
+  const targetY = -12;
+  const maxOrbs = 6;
+  let emitted = 0;
+
+  for (const step of steps) {
+    for (const cleared of step.clearedTiles) {
+      if (emitted >= maxOrbs) return;
+      const cellRect = boardScene.getTileScreenRect(cleared.coord.row, cleared.coord.col);
+      if (!cellRect) continue;
+      emitted++;
+
+      const startX = cellRect.x + cellRect.width * 0.5 - stageRect.left;
+      const startY = cellRect.y + cellRect.height * 0.5 - stageRect.top;
+      const dx = targetX - startX;
+      const dy = targetY - startY;
+
+      const orb = document.createElement('span');
+      orb.className = `energy-trail-orb energy-trail-orb--${cleared.tile.kind}`;
+      orb.style.left = `${startX.toFixed(1)}px`;
+      orb.style.top = `${startY.toFixed(1)}px`;
+      orb.style.setProperty('--dx', `${dx.toFixed(1)}px`);
+      orb.style.setProperty('--dy', `${dy.toFixed(1)}px`);
+      orb.style.animationDelay = `${(emitted * 45).toFixed(0)}ms`;
+      energyTrailsLayerEl.appendChild(orb);
+      window.setTimeout(() => orb.remove(), 920);
+    }
+  }
+}
+
+function triggerGachaPull(count: 1 | 10): void {
+  if (rouletteWheel.isSpinning() || isMachineAnimating) return;
+  const cost =
+    count === 1
+      ? GAME_CONFIG.gacha.singlePullCostSpins
+      : GAME_CONFIG.gacha.tenPullCostSpins;
+  if (store.getSnapshot().spins < cost) return;
+
+  if (gachaDisplayMode === 'machine') {
+    isMachineAnimating = true;
+    sfx.playRouletteTick();
+    store.pull(count);
+    // Immediately settle hidden wheel so state stays consistent if user switches mode
+    rouletteWheel.settleImmediate();
+    renderGachaSection(store.getSnapshot());
+    if (machineAnimTimerId !== null) {
+      window.clearTimeout(machineAnimTimerId);
+    }
+    machineAnimTimerId = window.setTimeout(() => {
+      machineAnimTimerId = null;
+      isMachineAnimating = false;
+      const snap = store.getSnapshot();
+      const topRarity = snap.lastPulls[0]?.rarity ?? 'common';
+      sfx.playReveal(topRarity);
+      renderGachaSection(snap);
+    }, isFastMode ? 220 : 1100);
+    return;
+  }
+
+  store.pull(count);
+}
+
 function renderGachaSection(state: GameSnapshot): void {
+  const isBusy =
+    gachaDisplayMode === 'wheel'
+      ? rouletteWheel.isSpinning()
+      : isMachineAnimating;
+  rouletteWheelHostEl.classList.toggle('is-hidden', gachaDisplayMode !== 'wheel');
+
   renderGachaView(
     {
       controlsHost: gachaControlsHostEl,
       resultsHost: gachaResultsHostEl,
+      machineHost: gachaMachineHostEl,
     },
     state,
-    rouletteWheel.isSpinning(),
+    isBusy,
     {
       onWatchAdForSpin: () => {
         void handleWatchAdForSpin();
@@ -346,13 +431,24 @@ function renderGachaSection(state: GameSnapshot): void {
         store.buySpinWithCoins(1);
       },
       onPull: (count) => {
-        if (rouletteWheel.isSpinning()) return;
-        store.pull(count);
+        triggerGachaPull(count);
+      },
+      onLeverPull: () => {
+        triggerGachaPull(1);
+      },
+      onModeChange: (nextMode) => {
+        if (nextMode === gachaDisplayMode) return;
+        gachaDisplayMode = nextMode;
+        if (nextMode === 'machine' && rouletteWheel.isSpinning()) {
+          rouletteWheel.settleImmediate();
+        }
+        renderGachaSection(store.getSnapshot());
       },
       onGoToHome: () => {
         store.setActiveTab('home');
       },
     },
+    gachaDisplayMode,
   );
 }
 
@@ -460,9 +556,11 @@ function render(state: GameSnapshot): void {
     }
   } else if (state.lastWheelSpin.spinId !== lastWheelSpinId) {
     lastWheelSpinId = state.lastWheelSpin.spinId;
-    rouletteWheel.spinTo(state.lastWheelSpin);
-    if (state.activeTab !== 'gacha') {
-      rouletteWheel.settleImmediate();
+    if (gachaDisplayMode === 'wheel') {
+      rouletteWheel.spinTo(state.lastWheelSpin);
+      if (state.activeTab !== 'gacha') {
+        rouletteWheel.settleImmediate();
+      }
     }
   }
 
@@ -502,6 +600,7 @@ function render(state: GameSnapshot): void {
     if (steps && steps.length > 0) {
       const totalCleared = steps.reduce((acc, s) => acc + s.clearedCount, 0);
       sfx.playMatch(steps.length, totalCleared);
+      spawnMatchEnergyTrails(steps);
     }
     scheduleIdleHint();
   }

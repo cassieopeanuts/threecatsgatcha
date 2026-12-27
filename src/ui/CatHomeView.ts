@@ -119,6 +119,8 @@ function formatBonusChips(bonuses: HomeItemBonuses, locale: Locale): string {
 export class CatHomeViewController {
   private selectedSlotId: RoomSlotId = 'furn_left';
   private activeFilter: TrayFilter = 'all';
+  private isSlotModalOpen = false;
+  private hasUserTappedSlot = false;
 
   public render(
     container: HTMLElement,
@@ -441,13 +443,67 @@ export class CatHomeViewController {
           </div>
         `;
 
+    const modalCompatibleItems = FURNISHING_CATALOG.filter(
+      (item) => item.kind === selectedSlotSpec.category && Boolean(state.ownedHomeItems[item.id]),
+    );
+    const slotModalHtml = this.isSlotModalOpen
+      ? `
+        <div class="modal-backdrop home-slot-modal-backdrop" data-testid="home-slot-modal">
+          <div class="modal-card modal-card--home-slot" role="dialog" aria-modal="true" aria-label="${escapeHtml(t(locale, selectedSlotSpec.labelKey))}">
+            <div class="home-modal-head">
+              <div>
+                <h3 class="home-modal-title">${escapeHtml(t(locale, 'home.modalTitle'))}</h3>
+                <div class="home-modal-sub">${escapeHtml(t(locale, selectedSlotSpec.labelKey))}</div>
+              </div>
+              <button type="button" class="hud-action-btn" data-testid="home-slot-modal-close">
+                ${escapeHtml(t(locale, 'home.modalClose'))}
+              </button>
+            </div>
+            <div class="home-modal-items">
+              ${
+                modalCompatibleItems.length === 0
+                  ? `<p class="home-empty-tray-text">${escapeHtml(t(locale, 'home.noItemsInCategory'))}</p>`
+                  : modalCompatibleItems
+                      .map((item) => {
+                        const owned = state.ownedHomeItems[item.id]!;
+                        const inThisSlot = state.placedItems[selectedSlotSpec.id] === item.id;
+                        const scaledBonuses = getEffectiveBonusesForTier(item.bonuses, owned.tier);
+                        return `
+                          <div class="home-modal-item ${inThisSlot ? 'is-placed' : ''}">
+                            <img class="home-modal-item-img" src="${HOME_ITEM_URLS[item.id] ?? ''}" alt="${escapeHtml(t(locale, item.nameKey))}" />
+                            <div class="home-modal-item-info">
+                              <div class="home-item-name">${escapeHtml(t(locale, item.nameKey))} <span class="home-tier-pill">T${owned.tier}</span></div>
+                              <div class="home-item-chips">${formatBonusChips(scaledBonuses, locale)}</div>
+                            </div>
+                            ${
+                              inThisSlot
+                                ? `<button type="button" class="btn-card btn-equipped" data-testid="home-modal-remove-${item.id}">${escapeHtml(t(locale, 'home.remove'))}</button>`
+                                : `<button type="button" class="btn-card btn-primary" data-testid="home-modal-place-${item.id}">${escapeHtml(t(locale, 'home.place'))}</button>`
+                            }
+                          </div>
+                        `;
+                      })
+                      .join('')
+              }
+            </div>
+          </div>
+        </div>
+      `
+      : '';
+
     container.innerHTML = `
       <div class="tab-scroll-inner home-tab-inner">
+        <div class="cozy-ribbon-banner cozy-ribbon-banner--home">
+          <span class="ribbon-paw" aria-hidden="true">🐾</span>
+          <span class="ribbon-text">${escapeHtml(t(locale, 'home.title'))}</span>
+          <span class="ribbon-paw" aria-hidden="true">🐾</span>
+        </div>
+
         <div class="home-switcher-bar" data-testid="home-switcher">
           ${homePillsHtml}
         </div>
 
-        <section class="home-stage-card panel-card">
+        <section class="home-stage-card cozy-wood-frame">
           <div class="home-stage-frame" data-testid="cat-home-stage">
             <img
               class="home-stage-bg"
@@ -472,18 +528,21 @@ export class CatHomeViewController {
                 )}
               </span>
             </div>
-            ${
-              selectedPlacedItem
-                ? `<div class="home-slot-toolbar-btns">
-                    <button type="button" class="hud-action-btn" data-testid="home-swap-slot-btn">
+            <div class="home-slot-toolbar-btns">
+              <button type="button" class="hud-action-btn" data-testid="home-open-slot-modal-btn">
+                ${escapeHtml(t(locale, 'home.modalTitle'))}
+              </button>
+              ${
+                selectedPlacedItem
+                  ? `<button type="button" class="hud-action-btn" data-testid="home-swap-slot-btn">
                       ${escapeHtml(t(locale, 'home.swap'))}
                     </button>
                     <button type="button" class="hud-action-btn home-btn-danger" data-testid="home-remove-slot-btn">
                       ${escapeHtml(t(locale, 'home.remove'))}
-                    </button>
-                  </div>`
-                : ''
-            }
+                    </button>`
+                  : ''
+              }
+            </div>
           </div>
         </section>
 
@@ -514,6 +573,7 @@ export class CatHomeViewController {
           <p class="contextual-tip">${escapeHtml(t(locale, 'home.tip'))}</p>
         </section>
       </div>
+      ${slotModalHtml}
     `;
 
     // Restore horizontal scroll positions
@@ -537,14 +597,54 @@ export class CatHomeViewController {
         ?.addEventListener('click', () => actions.onEquipHome(home.id));
     }
 
-    // Bind Room Slot selection events
+    // Bind Room Slot selection events (tap once to select & filter tray; tap active slot again or toolbar button to open modal picker)
     for (const slot of ROOM_SLOTS) {
       container
         .querySelector<HTMLButtonElement>(`[data-testid="home-slot-${slot.id}"]`)
         ?.addEventListener('click', () => {
-          this.selectedSlotId = slot.id;
-          this.activeFilter = slot.category;
+          if (this.hasUserTappedSlot && this.selectedSlotId === slot.id) {
+            this.isSlotModalOpen = true;
+          } else {
+            this.selectedSlotId = slot.id;
+            this.activeFilter = slot.category;
+            this.hasUserTappedSlot = true;
+          }
           this.render(container, state, actions);
+        });
+    }
+
+    container
+      .querySelector<HTMLButtonElement>('[data-testid="home-open-slot-modal-btn"]')
+      ?.addEventListener('click', () => {
+        this.isSlotModalOpen = true;
+        this.render(container, state, actions);
+      });
+
+    const modalEl = container.querySelector<HTMLElement>('[data-testid="home-slot-modal"]');
+    modalEl?.addEventListener('click', (e) => {
+      if (e.target === modalEl) {
+        this.isSlotModalOpen = false;
+        this.render(container, state, actions);
+      }
+    });
+    container
+      .querySelector<HTMLButtonElement>('[data-testid="home-slot-modal-close"]')
+      ?.addEventListener('click', () => {
+        this.isSlotModalOpen = false;
+        this.render(container, state, actions);
+      });
+    for (const item of modalCompatibleItems) {
+      container
+        .querySelector<HTMLButtonElement>(`[data-testid="home-modal-place-${item.id}"]`)
+        ?.addEventListener('click', () => {
+          actions.onPlaceItem(this.selectedSlotId, item.id);
+          this.isSlotModalOpen = false;
+        });
+      container
+        .querySelector<HTMLButtonElement>(`[data-testid="home-modal-remove-${item.id}"]`)
+        ?.addEventListener('click', () => {
+          actions.onRemoveItem(this.selectedSlotId);
+          this.isSlotModalOpen = false;
         });
     }
 

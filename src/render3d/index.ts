@@ -23,3 +23,9 @@ export {
   disposePawTextureBank,
   type PawTextureBank,
 } from './pawTextures.ts';
+export {
+  crossFadeActorClip,
+  SpringValue,
+  trySpawnActor3D,
+  type AnimatedActor3D,
+} from './catActor3D.ts';

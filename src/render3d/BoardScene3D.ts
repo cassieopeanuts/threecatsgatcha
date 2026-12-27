@@ -370,19 +370,19 @@ export class BoardScene3D {
     glowMesh.position.set(0, 0, -0.425);
     this.boardGroup.add(glowMesh);
 
-    // Outer rounded pastel biscuit-cream tray frame (8.32 x 8.32 -> trayHalf = 4.16)
+    // Outer rounded warm carved honey-wood tray frame matching cozy attic aesthetic (8.32 x 8.32)
     const trayGeo = new RoundedBoxGeometry(boardW + 0.32, boardH + 0.32, 0.24, 4, 0.20);
     const trayMat = new THREE.MeshPhysicalMaterial({
-      color: new THREE.Color('#f4ddd3'),
-      roughness: 0.34,
+      color: new THREE.Color('#dfa36a'),
+      roughness: 0.42,
       metalness: 0.02,
-      clearcoat: 0.44,
-      clearcoatRoughness: 0.20,
-      sheen: 0.20,
-      sheenRoughness: 0.38,
-      sheenColor: new THREE.Color('#ffdce6'),
-      specularIntensity: 0.64,
-      specularColor: new THREE.Color('#fff4ea'),
+      clearcoat: 0.30,
+      clearcoatRoughness: 0.26,
+      sheen: 0.14,
+      sheenRoughness: 0.42,
+      sheenColor: new THREE.Color('#ffe2be'),
+      specularIntensity: 0.56,
+      specularColor: new THREE.Color('#fff2dc'),
       envMapIntensity: 0.42,
     });
     const trayMesh = new THREE.Mesh(trayGeo, trayMat);

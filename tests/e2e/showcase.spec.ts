@@ -678,9 +678,9 @@ async function assertCollectionLayout(page: Page, expectedMinCards = 27): Promis
     const cards = Array.from(document.querySelectorAll('[data-testid^="cat-card-"]')).map(
       (card) => {
         const r = card.getBoundingClientRect();
-        const portrait = card.querySelector('.cat-portrait-frame')?.getBoundingClientRect();
-        const info = card.querySelector('.cat-head-info')?.getBoundingClientRect();
-        const actions = Array.from(card.querySelectorAll('.cat-card-actions button')).map((b) =>
+        const portrait = card.querySelector('.cozy-tile-frame')?.getBoundingClientRect();
+        const info = card.querySelector('.cozy-tile-name')?.getBoundingClientRect();
+        const actions = Array.from(card.querySelectorAll('.cozy-tile-mini-actions button')).map((b) =>
           b.getBoundingClientRect(),
         );
         return {
@@ -692,7 +692,8 @@ async function assertCollectionLayout(page: Page, expectedMinCards = 27): Promis
         };
       },
     );
-    return { vw, scrollWidth, tab, nav, header, filterButtons, cards };
+    const heroCard = document.querySelector('[data-testid="collection-hero-card"]')?.getBoundingClientRect() ?? null;
+    return { vw, scrollWidth, tab, nav, header, filterButtons, cards, heroCard };
   });
 
   expect(audit.scrollWidth).toBeLessThanOrEqual(audit.vw);
@@ -700,6 +701,8 @@ async function assertCollectionLayout(page: Page, expectedMinCards = 27): Promis
   expect(audit.tab.right).toBeLessThanOrEqual(audit.vw + 1);
   expect(audit.header.bottom).toBeLessThanOrEqual(audit.tab.top + 2);
   expect(audit.tab.bottom).toBeLessThanOrEqual(audit.nav.top + 2);
+  expect(audit.heroCard).not.toBeNull();
+  expect(audit.heroCard!.width).toBeGreaterThan(280);
   expect(audit.cards.length).toBeGreaterThanOrEqual(expectedMinCards);
 
   for (const fb of audit.filterButtons) {
@@ -708,12 +711,12 @@ async function assertCollectionLayout(page: Page, expectedMinCards = 27): Promis
   }
 
   for (const card of audit.cards) {
-    expect(card.rect.width, `${card.id} width`).toBeGreaterThan(200);
+    expect(card.rect.width, `${card.id} width`).toBeGreaterThan(90);
     expect(card.rect.left, `${card.id} left`).toBeGreaterThanOrEqual(0);
     expect(card.rect.right, `${card.id} right`).toBeLessThanOrEqual(audit.vw + 1);
     if (card.portrait && card.info) {
-      expect(card.portrait.right, `${card.id} portrait overlaps info`).toBeLessThanOrEqual(
-        card.info.left + 2,
+      expect(card.portrait.bottom, `${card.id} portrait overlaps name`).toBeLessThanOrEqual(
+        card.info.top + 4,
       );
     }
     if (card.actions.length === 2) {
@@ -1260,6 +1263,22 @@ test.describe('Кото-Лапки / Three Cats Gacha — Mobile Portrait WebGL 
     const afterAdSnap = await page.evaluate(() => window.__GAME_DEBUG__!.getSnapshot());
     expect(afterAdSnap.spins).toBe(spinsBeforeAd + 1);
 
+    // Capture the cozy Gacha Capsule Machine default view first (roulette wheel hidden)
+    await expect(page.getByTestId('gacha-machine-stage')).toBeVisible();
+    await expect(page.getByTestId('roulette-wheel')).toBeHidden();
+    await page.evaluate(() => {
+      const el = document.querySelector('#tab-gacha');
+      if (el) el.scrollTop = 0;
+    });
+    await waitForTabSettled(page, '#tab-gacha');
+    await assertVisibleImagesLoaded(page, '#tab-gacha');
+    await capturePng(page, '04a_gacha_machine.png');
+
+    // Switch to the real spinning Roulette Wheel mode for the spin check
+    await page.getByTestId('gacha-mode-wheel').click();
+    await expect(page.getByTestId('roulette-wheel')).toBeVisible();
+    await expect(page.getByTestId('gacha-machine-stage')).toBeHidden();
+
     // Ensure all 45 unified roulette thumbnails are loaded before spinning
     await page.waitForFunction(
       () => window.__GAME_DEBUG__?.getRouletteState()?.imagesLoaded === true,
@@ -1327,7 +1346,7 @@ test.describe('Кото-Лапки / Three Cats Gacha — Mobile Portrait WebGL 
     await expect(page.getByTestId('cat-card-cat_aurora')).toBeVisible();
     await expect(page.getByTestId('cat-card-cat_amethyst')).toBeVisible();
     await expect(page.locator('[data-testid^="cat-card-"]')).toHaveCount(27);
-    await expect(page.locator('.paw-progress-track').first()).toBeVisible();
+    await expect(page.locator('.cozy-tile-prog').first()).toBeVisible();
     await waitForTabSettled(page, '#tab-collection');
 
     await assertVisibleImagesLoaded(page, '#tab-collection');
@@ -1500,10 +1519,21 @@ test.describe('Кото-Лапки / Three Cats Gacha — Mobile Portrait WebGL 
     await assertHomeLayout(page);
     await assertNoRawTranslationKeys(page);
 
-    // Capture crisp furnished Cat Home screenshot with 4 roaming cats + furniture + scratcher + toy
+    // Capture crisp furnished Cat Home screenshot from top of room stage with banner, furniture, scratcher, toy, and 4 roaming cats
+    await page.evaluate(() => {
+      const el = document.querySelector('#tab-home');
+      if (el) el.scrollTop = 0;
+    });
+    await page.waitForTimeout(120);
     await capturePng(page, '06_cat_home.png');
 
-    // 4. Pet a roaming cat -> floating heart & toast
+    // 4. Test modular slot modal picker opens & closes cleanly
+    await page.getByTestId('home-open-slot-modal-btn').click();
+    await expect(page.getByTestId('home-slot-modal')).toBeVisible();
+    await page.getByTestId('home-slot-modal-close').click();
+    await expect(page.getByTestId('home-slot-modal')).toBeHidden();
+
+    // 5. Pet a roaming cat -> floating heart & toast
     await page.getByTestId('home-room-cat-cat_aurora').click();
     await expect(page.locator('#toast-root .toast-banner')).toBeVisible();
 

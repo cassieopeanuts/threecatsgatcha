@@ -1,5 +1,6 @@
 import { getCatAssets, PAW_ASSET_URLS } from '../assets/catAssets.ts';
 import { HOME_BG_URLS, HOME_ITEM_URLS } from '../assets/homeAssets.ts';
+import { UI_ART_URLS } from '../assets/uiAssets.ts';
 import { GAME_CONFIG } from '../config.ts';
 import type {
   CatalogItemKind,
@@ -11,16 +12,21 @@ import type {
 import { getEffectiveSpinCoinCost } from '../home/bonuses.ts';
 import { t, type Locale, type TranslationKey } from '../i18n/index.ts';
 
+export type GachaDisplayMode = 'machine' | 'wheel';
+
 export interface GachaViewActions {
   onWatchAdForSpin: () => void;
   onBuySpinWithCoins: () => void;
   onPull: (count: 1 | 10) => void;
   onGoToHome: () => void;
+  onModeChange?: (mode: GachaDisplayMode) => void;
+  onLeverPull?: () => void;
 }
 
 export interface GachaViewHosts {
   controlsHost: HTMLElement;
   resultsHost: HTMLElement;
+  machineHost?: HTMLElement;
 }
 
 const RARITY_KEYS: Record<Rarity, TranslationKey> = {
@@ -62,7 +68,10 @@ function escapeHtml(value: string): string {
     .replaceAll("'", '&#39;');
 }
 
-function getEntryDisplayMeta(entry: PullEntry, locale: Locale): {
+function getEntryDisplayMeta(
+  entry: PullEntry,
+  locale: Locale,
+): {
   name: string;
   desc: string;
   imageUrl: string;
@@ -87,7 +96,7 @@ function getEntryDisplayMeta(entry: PullEntry, locale: Locale): {
       name: t(locale, item.home.nameKey),
       desc: t(locale, item.home.descKey),
       imageUrl: HOME_BG_URLS[item.id] ?? '',
-      stageClass: `pull-stage--kind-home`,
+      stageClass: 'pull-stage--kind-home',
       pawUrl: null,
       elementLabel: null,
     };
@@ -154,6 +163,58 @@ function renderEntryTags(entry: PullEntry, locale: Locale): string {
   return tags.join('');
 }
 
+export function renderGachaMachineStage(
+  host: HTMLElement,
+  state: GameSnapshot,
+  isAnimating: boolean,
+  onPullLever: () => void,
+): void {
+  const { locale } = state;
+  const lastRarity = state.lastPulls[0]?.rarity ?? 'common';
+  const canLeverPull = !isAnimating && state.spins >= GAME_CONFIG.gacha.singlePullCostSpins;
+
+  host.innerHTML = `
+    <div
+      class="gacha-machine-stage ${isAnimating ? 'is-animating' : ''}"
+      data-testid="gacha-machine-stage"
+      style="background-image: url('${UI_ART_URLS.gachaMachineRoomBg}')"
+    >
+      <div class="cozy-ribbon-banner cozy-ribbon-banner--gacha">
+        <span class="ribbon-ear ribbon-ear--left" aria-hidden="true"></span>
+        <span class="ribbon-ear ribbon-ear--right" aria-hidden="true"></span>
+        <span class="ribbon-paw" aria-hidden="true">🐾</span>
+        <span class="ribbon-text">${escapeHtml(t(locale, 'nav.gacha'))}</span>
+        <span class="ribbon-paw" aria-hidden="true">🐾</span>
+      </div>
+
+      <button
+        type="button"
+        class="gacha-lever-hotspot ${canLeverPull ? 'is-ready' : ''}"
+        data-testid="gacha-lever-btn"
+        aria-label="${escapeHtml(t(locale, 'gacha.pullLeverHint'))}"
+        title="${escapeHtml(t(locale, 'gacha.pullLeverHint'))}"
+      ></button>
+
+      ${
+        isAnimating
+          ? `
+            <div class="gacha-capsule-fx gacha-capsule-fx--${lastRarity}" aria-live="polite">
+              <div class="gacha-dropping-capsule">
+                <img src="${PAW_ASSET_URLS[state.lastPulls[0]?.cat?.element ?? 'berry'].front}" alt="" width="34" height="34" />
+              </div>
+              <div class="gacha-capsule-caption">${escapeHtml(t(locale, 'gacha.capsuleOpening'))}</div>
+            </div>
+          `
+          : `<div class="gacha-machine-hint">${escapeHtml(t(locale, 'gacha.pullLeverHint'))}</div>`
+      }
+    </div>
+  `;
+
+  host
+    .querySelector<HTMLButtonElement>('[data-testid="gacha-lever-btn"]')
+    ?.addEventListener('click', onPullLever);
+}
+
 export function renderGachaResults(
   resultsHost: HTMLElement,
   state: GameSnapshot,
@@ -173,8 +234,7 @@ export function renderGachaResults(
     const entry = lastPulls[0];
     const meta = getEntryDisplayMeta(entry, locale);
     const kindLabel = t(locale, KIND_KEYS[entry.item.kind]);
-    const symbol =
-      entry.cat?.symbol ?? RARITY_SYMBOLS[entry.rarity];
+    const symbol = entry.cat?.symbol ?? RARITY_SYMBOLS[entry.rarity];
     const isHomeBg = entry.item.kind === 'home';
 
     pullsInnerHtml = `
@@ -222,8 +282,7 @@ export function renderGachaResults(
           .map((entry, idx) => {
             const meta = getEntryDisplayMeta(entry, locale);
             const kindLabel = t(locale, KIND_KEYS[entry.item.kind]);
-            const symbol =
-              entry.cat?.symbol ?? RARITY_SYMBOLS[entry.rarity];
+            const symbol = entry.cat?.symbol ?? RARITY_SYMBOLS[entry.rarity];
             const isHomeBg = entry.item.kind === 'home';
 
             return `
@@ -287,6 +346,7 @@ export function renderGachaView(
   state: GameSnapshot,
   isSpinning: boolean,
   actions: GachaViewActions,
+  mode: GachaDisplayMode = 'wheel',
 ): void {
   const { locale } = state;
   const cost1 = GAME_CONFIG.gacha.singlePullCostSpins;
@@ -308,7 +368,96 @@ export function renderGachaView(
     GAME_CONFIG.gacha.hardPitySSR - state.pity.sinceSSR,
   );
 
+  if (hosts.machineHost) {
+    hosts.machineHost.classList.toggle('is-hidden', mode !== 'machine');
+    if (mode === 'machine') {
+      renderGachaMachineStage(
+        hosts.machineHost,
+        state,
+        isSpinning,
+        () => actions.onLeverPull?.(),
+      );
+    }
+  }
+
   hosts.controlsHost.innerHTML = `
+    <div class="gacha-mode-toggle" role="tablist" aria-label="${escapeHtml(t(locale, 'nav.gacha'))}">
+      <button
+        type="button"
+        class="gacha-mode-pill ${mode === 'machine' ? 'is-active' : ''}"
+        data-testid="gacha-mode-machine"
+        role="tab"
+        aria-selected="${mode === 'machine' ? 'true' : 'false'}"
+      >
+        🎁 ${escapeHtml(t(locale, 'gacha.modeMachine'))}
+      </button>
+      <button
+        type="button"
+        class="gacha-mode-pill ${mode === 'wheel' ? 'is-active' : ''}"
+        data-testid="gacha-mode-wheel"
+        role="tab"
+        aria-selected="${mode === 'wheel' ? 'true' : 'false'}"
+      >
+        🎡 ${escapeHtml(t(locale, 'gacha.modeWheel'))}
+      </button>
+    </div>
+
+    <section class="panel-card gacha-actions-card gacha-actions-card--cozy">
+      <div class="pull-buttons-row pull-buttons-row--cozy">
+        <button
+          type="button"
+          class="btn-cozy-summon btn-cozy-summon--pink pull-btn"
+          data-testid="pull-1-btn"
+          ${canPull1 ? '' : 'disabled'}
+        >
+          <span class="btn-cozy-title">${escapeHtml(t(locale, 'gacha.pull1Cozy'))}</span>
+          <span class="btn-cozy-sub">★ ${cost1}</span>
+        </button>
+        <div class="pull-10-wrap">
+          <span class="pull-best-badge">${escapeHtml(t(locale, 'gacha.bestValue'))}</span>
+          <button
+            type="button"
+            class="btn-cozy-summon btn-cozy-summon--gold pull-btn"
+            data-testid="pull-10-btn"
+            ${canPull10 ? '' : 'disabled'}
+          >
+            <span class="btn-cozy-title">${escapeHtml(t(locale, 'gacha.pull10Cozy'))}</span>
+            <span class="btn-cozy-sub">★ ${cost10}</span>
+          </button>
+        </div>
+      </div>
+
+      <button
+        type="button"
+        class="btn-yandex-ad"
+        data-testid="watch-ad-spin-btn"
+      >
+        <span class="ad-badge-y" aria-hidden="true">▶</span>
+        <span>${escapeHtml(t(locale, 'gacha.watchAdSpin', { count: GAME_CONFIG.gacha.spinsPerAd }))}</span>
+      </button>
+
+      <button
+        type="button"
+        class="btn-coin-exchange"
+        data-testid="buy-spin-coins-btn"
+        ${canBuySpinWithCoins ? '' : 'disabled'}
+      >
+        <span class="coin-glyph" aria-hidden="true">🐟</span>
+        <span>${escapeHtml(
+          t(locale, 'gacha.buySpinCoins', {
+            cost: coinSpinCost,
+            count: 1,
+          }),
+        )}</span>
+      </button>
+
+      ${
+        state.spins < cost1 && !isSpinning
+          ? `<p class="hint-note">${escapeHtml(t(locale, 'gacha.notEnoughSpins'))}</p>`
+          : ''
+      }
+    </section>
+
     <section class="panel-card gacha-banner-card">
       <div class="banner-header">
         <img class="gacha-banner-paw" src="${PAW_ASSET_URLS.plum.front}" alt="" width="28" height="28" />
@@ -337,59 +486,17 @@ export function renderGachaView(
           ${escapeHtml(t(locale, 'hud.spins'))}: <strong>${state.spins}</strong>
         </div>
       </div>
-    </section>
-
-    <section class="panel-card gacha-actions-card">
-      <button
-        type="button"
-        class="btn-yandex-ad"
-        data-testid="watch-ad-spin-btn"
-      >
-        <span class="ad-badge-y" aria-hidden="true">▶</span>
-        <span>${escapeHtml(t(locale, 'gacha.watchAdSpin', { count: GAME_CONFIG.gacha.spinsPerAd }))}</span>
-      </button>
-
-      <button
-        type="button"
-        class="btn-coin-exchange"
-        data-testid="buy-spin-coins-btn"
-        ${canBuySpinWithCoins ? '' : 'disabled'}
-      >
-        <span class="coin-glyph" aria-hidden="true">🐟</span>
-        <span>${escapeHtml(
-          t(locale, 'gacha.buySpinCoins', {
-            cost: coinSpinCost,
-            count: 1,
-          }),
-        )}</span>
-      </button>
-
-      <div class="pull-buttons-row">
-        <button
-          type="button"
-          class="btn-primary pull-btn"
-          data-testid="pull-1-btn"
-          ${canPull1 ? '' : 'disabled'}
-        >
-          ${escapeHtml(t(locale, 'gacha.pull1', { cost: cost1 }))}
-        </button>
-        <button
-          type="button"
-          class="btn-secondary pull-btn"
-          data-testid="pull-10-btn"
-          ${canPull10 ? '' : 'disabled'}
-        >
-          ${escapeHtml(t(locale, 'gacha.pull10', { cost: cost10 }))}
-        </button>
-      </div>
-      ${
-        state.spins < cost1 && !isSpinning
-          ? `<p class="hint-note">${escapeHtml(t(locale, 'gacha.notEnoughSpins'))}</p>`
-          : ''
-      }
       <p class="contextual-tip">${escapeHtml(t(locale, 'gacha.tip'))}</p>
     </section>
   `;
+
+  hosts.controlsHost
+    .querySelector<HTMLButtonElement>('[data-testid="gacha-mode-machine"]')
+    ?.addEventListener('click', () => actions.onModeChange?.('machine'));
+
+  hosts.controlsHost
+    .querySelector<HTMLButtonElement>('[data-testid="gacha-mode-wheel"]')
+    ?.addEventListener('click', () => actions.onModeChange?.('wheel'));
 
   hosts.controlsHost
     .querySelector<HTMLButtonElement>('[data-testid="gacha-go-home-btn"]')

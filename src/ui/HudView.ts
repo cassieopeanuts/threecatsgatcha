@@ -200,13 +200,35 @@ export function renderPlayHud(
       ? `<span class="combo-pill">${escapeHtml(t(locale, 'hud.combo', { count: state.lastCombo }))}</span>`
       : '';
 
+  // Compute aggregate paw-charge % across equipped cats for the glowing attic progress bar
+  let totalChargeCurrent = 0;
+  let totalChargeCost = 0;
+  for (const cid of state.equippedCatIds) {
+    const cDef = cid ? CAT_BY_ID.get(cid) : undefined;
+    if (cDef && state.collection[cid]) {
+      const cCost = cDef.ability.active.chargeCost;
+      totalChargeCost += cCost;
+      totalChargeCurrent += Math.min(cCost, state.abilityCharges[cid] ?? 0);
+    }
+  }
+  const pawChargePct =
+    totalChargeCost > 0
+      ? Math.min(100, Math.round((totalChargeCurrent / totalChargeCost) * 100))
+      : 0;
+
   container.innerHTML = `
     <div class="hud-metrics-row">
-      <div class="metric-pill metric-moves ${state.level.movesLeft <= 3 ? 'is-low' : ''}" data-testid="hud-moves">
+      <div class="metric-pill metric-moves wood-sign ${state.level.movesLeft <= 3 ? 'is-low' : ''}" data-testid="hud-moves">
         <span class="metric-label">${escapeHtml(t(locale, 'hud.moves'))}</span>
         <strong class="metric-value">${state.level.movesLeft}</strong>
       </div>
-      <div class="metric-pill metric-score" data-testid="hud-score">
+      <div class="hud-paw-charge-mini" aria-label="${escapeHtml(t(locale, 'hud.pawCharge'))}">
+        <span class="hud-paw-charge-label">${escapeHtml(t(locale, 'hud.pawCharge'))}</span>
+        <span class="hud-paw-charge-track">
+          <span class="hud-paw-charge-fill" style="width: ${pawChargePct}%"></span>
+        </span>
+      </div>
+      <div class="metric-pill metric-score wood-sign" data-testid="hud-score">
         <span class="metric-label">${escapeHtml(t(locale, 'hud.score'))}</span>
         <strong class="metric-value">${state.level.score}</strong>
       </div>
@@ -353,9 +375,23 @@ export function renderAbilityDock(
     Boolean(id && CAT_BY_ID.has(id) && state.collection[id]),
   ).length;
 
+  let powerCur = 0;
+  let powerMax = 0;
+  for (const id of state.equippedCatIds) {
+    const cDef = id ? CAT_BY_ID.get(id) : undefined;
+    if (cDef && state.collection[id]) {
+      powerMax += cDef.ability.active.chargeCost;
+      powerCur += Math.min(cDef.ability.active.chargeCost, state.abilityCharges[id] ?? 0);
+    }
+  }
+  const powerPct = powerMax > 0 ? Math.min(100, Math.round((powerCur / powerMax) * 100)) : 0;
+
   container.innerHTML = `
     <div class="ability-dock-header">
-      <span class="ability-dock-title">${escapeHtml(t(locale, 'hud.teamDock'))}</span>
+      <span class="ability-dock-title">⭐ ${escapeHtml(t(locale, 'hud.catPower'))}</span>
+      <span class="ability-power-track" aria-hidden="true">
+        <span class="ability-power-fill" style="width: ${powerPct}%"></span>
+      </span>
       <span class="ability-dock-count">${equippedCount}/${maxSlots}</span>
     </div>
     <div class="ability-dock-grid">
