@@ -137,7 +137,7 @@ class SoundEngine {
     this.playTone(root, 0.16, { type: 'triangle', gain: 0.085 });
     this.playTone(fifth, 0.2, {
       type: 'sine',
-      gain: 0.07,
+      gain: 0.072,
       delaySec: 0.055,
     });
 
@@ -146,10 +146,33 @@ class SoundEngine {
         PENTATONIC_HZ[Math.min(PENTATONIC_HZ.length - 1, baseIdx + 3)] * 1.25;
       this.playTone(shimmer, 0.24, {
         type: 'sine',
-        gain: 0.055,
+        gain: 0.058,
         delaySec: 0.11,
       });
     }
+
+    if (comboIndex >= 3) {
+      const crown =
+        PENTATONIC_HZ[Math.min(PENTATONIC_HZ.length - 1, baseIdx + 4)] * 1.5;
+      this.playTone(crown, 0.28, {
+        type: 'sine',
+        gain: 0.05,
+        delaySec: 0.16,
+      });
+    }
+  }
+
+  public playPowerReady(): void {
+    // Gentle warm two-note crystalline chime when Cat Power reaches 100%
+    this.playTone(783.99, 0.16, {
+      type: 'sine',
+      gain: 0.055,
+    });
+    this.playTone(1046.5, 0.24, {
+      type: 'sine',
+      gain: 0.06,
+      delaySec: 0.07,
+    });
   }
 
   public playSkill(): void {

@@ -4,7 +4,13 @@ import { sfx } from './audio/sfx.ts';
 import { GAME_CONFIG } from './config.ts';
 import { findValidMoves } from './core/board.ts';
 import { createRng } from './core/rng.ts';
-import type { CellCoord, GameSnapshot, Rarity, TileKind } from './core/types.ts';
+import type {
+  ActiveSkillKind,
+  CellCoord,
+  GameSnapshot,
+  Rarity,
+  TileKind,
+} from './core/types.ts';
 import { CAT_BY_ID } from './gacha/catalog.ts';
 import { t, type TranslationKey } from './i18n/index.ts';
 import {
@@ -15,6 +21,7 @@ import {
   getSharedSecondaryStage,
   type CatHomeSceneMetrics,
   type CollectionHeroMetrics,
+  type CompanionSkillCastOptions,
   type FlipStateSnapshot,
   type GachaSceneMetrics,
   type SecondaryStageMetrics,
@@ -42,6 +49,7 @@ import {
 } from './ui/HudView.ts';
 import { icon } from './ui/icons.ts';
 import { renderLevelResultModal } from './ui/LevelResultModal.ts';
+import { renderPlayMenuDrawer } from './ui/PlayMenuDrawer.ts';
 import {
   type RouletteDebugState,
   RouletteWheel,
@@ -136,6 +144,7 @@ appRoot.innerHTML = `
       </button>
     </nav>
     <div id="modal-root">
+      <div id="play-menu-root"></div>
       <div id="level-result-root"></div>
       <div id="ad-modal-root"></div>
       <div id="cat-detail-root"></div>
@@ -159,6 +168,7 @@ const gachaResultsHostEl = appRoot.querySelector<HTMLElement>('#gacha-results-ho
 const tabHomeEl = appRoot.querySelector<HTMLElement>('#tab-home')!;
 const tabCollectionEl = appRoot.querySelector<HTMLElement>('#tab-collection')!;
 const bottomNavEl = appRoot.querySelector<HTMLElement>('#bottom-nav')!;
+const playMenuRootEl = appRoot.querySelector<HTMLElement>('#play-menu-root')!;
 const levelResultRootEl = appRoot.querySelector<HTMLElement>('#level-result-root')!;
 const adModalRootEl = appRoot.querySelector<HTMLElement>('#ad-modal-root')!;
 const catDetailRootEl = appRoot.querySelector<HTMLElement>('#cat-detail-root')!;
@@ -296,6 +306,7 @@ const boardScene = new BoardScene3D({
 const catHomeController = new CatHomeViewController();
 let openLoreCatId: string | null = null;
 let isHelpOpen = false;
+let isPlayMenuOpen = false;
 let petToastIndex = 0;
 const PET_TOAST_KEYS: readonly TranslationKey[] = [
   'home.petToast.1',
@@ -305,6 +316,72 @@ const PET_TOAST_KEYS: readonly TranslationKey[] = [
   'home.petToast.5',
   'home.petToast.6',
 ];
+
+function renderPlayMenu(state: GameSnapshot): void {
+  renderPlayMenuDrawer(
+    playMenuRootEl,
+    isPlayMenuOpen,
+    state,
+    sfx.isMuted(),
+    {
+      onClose: () => {
+        isPlayMenuOpen = false;
+        renderPlayMenu(store.getSnapshot());
+      },
+      onSelectLevel: (levelId) => {
+        sfx.playTap();
+        isPlayMenuOpen = false;
+        store.startLevel(levelId);
+      },
+      onHint: () => {
+        sfx.playTap();
+        isPlayMenuOpen = false;
+        showBoardHint();
+      },
+      onShuffle: () => {
+        sfx.playTap();
+        isPlayMenuOpen = false;
+        store.shuffleCurrentBoard();
+      },
+      onRestart: () => {
+        sfx.playTap();
+        isPlayMenuOpen = false;
+        store.retryLevel();
+      },
+      onOpenHelp: () => {
+        sfx.playTap();
+        isPlayMenuOpen = false;
+        isHelpOpen = true;
+        renderOverlays(store.getSnapshot());
+      },
+      onToggleSound: () => {
+        sfx.toggleMuted();
+        renderPlayMenu(store.getSnapshot());
+      },
+      onToggleLocale: () => {
+        sfx.playTap();
+        store.toggleLocale();
+      },
+      onGoToHome: () => {
+        sfx.playTap();
+        isPlayMenuOpen = false;
+        store.setActiveTab('home');
+      },
+      onGoToGacha: () => {
+        sfx.playTap();
+        isPlayMenuOpen = false;
+        store.setActiveTab('gacha');
+      },
+    },
+  );
+}
+
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && isPlayMenuOpen) {
+    isPlayMenuOpen = false;
+    renderPlayMenu(store.getSnapshot());
+  }
+});
 
 function renderOverlays(state: GameSnapshot): void {
   renderCatDetailModal(catDetailRootEl, openLoreCatId, state, {
@@ -606,6 +683,9 @@ let previousClearedIds = [...initialSnapshot.clearedLevelIds];
 let previousCoins = initialSnapshot.coins;
 let rewardGrantedThisWin = false;
 let coinsEarnedThisWin = 0;
+let prevReadyLevelId = initialSnapshot.level.levelId;
+let prevReadyMutationSeq = -1;
+let prevReadyByCatId: Record<string, boolean> = {};
 
 function renderBottomNav(state: GameSnapshot): void {
   const labelMap: Record<GameSnapshot['activeTab'], string> = {
@@ -693,6 +773,11 @@ function render(state: GameSnapshot): void {
     }
   }
 
+  // Auto-close Play Menu Drawer whenever leaving the Play tab
+  if (state.activeTab !== 'play' && isPlayMenuOpen) {
+    isPlayMenuOpen = false;
+  }
+
   // Toggle tab visibility without destroying WebGL canvas or RouletteWheel
   const returningToPlay =
     state.activeTab === 'play' &&
@@ -721,6 +806,39 @@ function render(state: GameSnapshot): void {
     boardScene.resize();
     window.requestAnimationFrame(() => boardScene.resize());
   }
+
+  // Track cat power readiness transitions and chime softly on unready -> ready
+  const nextReadyByCatId: Record<string, boolean> = {};
+  for (const cid of state.equippedCatIds) {
+    const cDef = cid ? CAT_BY_ID.get(cid) : undefined;
+    if (cDef && state.collection[cid]) {
+      nextReadyByCatId[cid] =
+        (state.abilityCharges[cid] ?? 0) >= cDef.ability.active.chargeCost;
+    }
+  }
+  const isFreshLevelForReady =
+    prevReadyLevelId !== state.level.levelId ||
+    prevReadyMutationSeq === -1 ||
+    state.boardMutationSeq < prevReadyMutationSeq ||
+    (state.level.score === 0 &&
+      state.lastCombo === 0 &&
+      state.lastCleared === 0);
+  if (
+    !isFreshLevelForReady &&
+    state.activeTab === 'play' &&
+    state.level.status === 'playing' &&
+    state.boardMutationSeq !== prevReadyMutationSeq
+  ) {
+    const newlyReady = Object.entries(nextReadyByCatId).some(
+      ([cid, isReady]) => isReady && !prevReadyByCatId[cid],
+    );
+    if (newlyReady) {
+      sfx.playPowerReady();
+    }
+  }
+  prevReadyLevelId = state.level.levelId;
+  prevReadyMutationSeq = state.boardMutationSeq;
+  prevReadyByCatId = nextReadyByCatId;
 
   // Single-run animation guard: syncGrid runs only once per board mutation
   if (state.boardMutationSeq !== lastBoardMutationSeq) {
@@ -762,13 +880,19 @@ function render(state: GameSnapshot): void {
   boardScene.setSelected(state.selected);
   renderCompanionCats(state);
 
-  // Render UI sub-containers
-  renderTopHeader(topHeaderEl, state, {
-    onSelectLevel: (levelId) => store.startLevel(levelId),
-    onToggleLocale: () => store.toggleLocale(),
-    onGoToGacha: () => store.setActiveTab('gacha'),
-    onGoToHome: () => store.setActiveTab('home'),
-  });
+  // Top Header Suppression on Play tab (keeps zero duplicate testids when drawer opens)
+  const isPlayTab = state.activeTab === 'play';
+  topHeaderEl.classList.toggle('is-hidden', isPlayTab);
+  if (isPlayTab) {
+    topHeaderEl.innerHTML = '';
+  } else {
+    renderTopHeader(topHeaderEl, state, {
+      onSelectLevel: (levelId) => store.startLevel(levelId),
+      onToggleLocale: () => store.toggleLocale(),
+      onGoToGacha: () => store.setActiveTab('gacha'),
+      onGoToHome: () => store.setActiveTab('home'),
+    });
+  }
 
   renderPlayHud(playHudEl, state, {
     onShuffle: () => {
@@ -792,20 +916,70 @@ function render(state: GameSnapshot): void {
       sfx.playTap();
       showToast(buildHomeBonusToast(store.getSnapshot()));
     },
+    onOpenMenu: () => {
+      sfx.playTap();
+      isPlayMenuOpen = true;
+      renderPlayMenu(store.getSnapshot());
+    },
   });
 
   renderAbilityDock(abilityDockEl, state, {
     onActivateAbility: (catId) => {
-      if (store.activateCatAbility(catId)) {
+      const prevSnap = store.getSnapshot();
+      const prevBoard = prevSnap.board;
+      const result = store.activateCatAbility(catId);
+      if (result) {
         sfx.playSkill();
-        const snap = store.getSnapshot();
-        const activeIds = snap.equippedCatIds
-          .filter((id) => Boolean(id && CAT_BY_ID.has(id) && snap.collection[id]))
+        const postSnap = store.getSnapshot();
+        const cat = CAT_BY_ID.get(catId);
+        const skillKind: ActiveSkillKind | undefined = cat?.ability.active.kind;
+        const targetKind: TileKind | undefined =
+          cat?.ability.active.targetKind ?? cat?.element;
+        let targetCoords: CellCoord[] = [];
+
+        if (skillKind === 'convert_color' && targetKind) {
+          for (let r = 0; r < prevBoard.length; r++) {
+            const prevRow = prevBoard[r];
+            const postRow = postSnap.board[r];
+            if (!prevRow || !postRow) continue;
+            for (let c = 0; c < prevRow.length; c++) {
+              const before = prevRow[c];
+              const after = postRow[c];
+              if (
+                before &&
+                after &&
+                before.kind !== after.kind &&
+                after.kind === targetKind
+              ) {
+                targetCoords.push({ row: r, col: c });
+              }
+            }
+          }
+        } else if (
+          skillKind === 'clear_row' ||
+          skillKind === 'bomb_3x3' ||
+          skillKind === 'clear_color'
+        ) {
+          targetCoords = (result.steps[0]?.clearedTiles ?? []).map(
+            (ct) => ct.coord,
+          );
+        }
+
+        const castOptions: CompanionSkillCastOptions = {
+          skillKind,
+          targetCoords,
+          targetKind,
+        };
+
+        const activeIds = postSnap.equippedCatIds
+          .filter((id) =>
+            Boolean(id && CAT_BY_ID.has(id) && postSnap.collection[id]),
+          )
           .slice(0, 2);
         const catIndex = activeIds.indexOf(catId);
-        const catElement = CAT_BY_ID.get(catId)?.element;
+        const catElement = cat?.element;
         if (catIndex !== -1) {
-          boardScene.triggerCompanionSkill(catIndex, catElement);
+          boardScene.triggerCompanionSkill(catIndex, catElement, castOptions);
         }
       }
     },
@@ -881,26 +1055,34 @@ function render(state: GameSnapshot): void {
 
   renderBottomNav(state);
 
-  renderLevelResultModal(
-    levelResultRootEl,
-    state,
-    rewardGrantedThisWin,
-    {
-      onNextLevel: () => {
-        store.acknowledgeUnlocks();
-        store.nextLevel();
+  if (
+    (state.level.status === 'won' || state.level.status === 'lost') &&
+    state.activeTab === 'play'
+  ) {
+    renderLevelResultModal(
+      levelResultRootEl,
+      state,
+      rewardGrantedThisWin,
+      {
+        onNextLevel: () => {
+          store.acknowledgeUnlocks();
+          store.nextLevel();
+        },
+        onRetryLevel: () => {
+          store.acknowledgeUnlocks();
+          store.retryLevel();
+        },
+        onWatchAdForMoves: () => {
+          void handleWatchAdForExtraMoves();
+        },
       },
-      onRetryLevel: () => {
-        store.acknowledgeUnlocks();
-        store.retryLevel();
-      },
-      onWatchAdForMoves: () => {
-        void handleWatchAdForExtraMoves();
-      },
-    },
-    coinsEarnedThisWin,
-  );
+      coinsEarnedThisWin,
+    );
+  } else {
+    levelResultRootEl.innerHTML = '';
+  }
 
+  renderPlayMenu(state);
   renderOverlays(state);
 }
 

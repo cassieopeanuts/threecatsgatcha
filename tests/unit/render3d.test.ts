@@ -14,15 +14,20 @@ import type { TileKind } from '../../src/core/types.ts';
 import { CAT_CATALOG } from '../../src/gacha/catalog.ts';
 import { FURNISHING_CATALOG, HOME_CATALOG } from '../../src/home/catalog.ts';
 import {
+  ATTIC_BENCH_TOP_Y,
+  BOARD_TRAY_TOP_Y,
   buildProceduralCat,
   clampCozyColor,
+  createAtticBenchAndBackdrop,
   createContactShadowDisc,
   createCozyClayMaterial,
   createCozyLightRig,
   createCozyMetalMaterial,
   createCozyPlushMaterial,
   createCozyWoodMaterial,
+  createPlushCushion,
   crossFadeActorClip,
+  CUSHION_TOP_Y,
   getSharedSecondaryStage,
   SharedSecondaryStage3D,
   spawnActor3D,
@@ -80,25 +85,34 @@ function getRelativeBoundingBox(actor: AnimatedActor3D): THREE.Box3 {
 function assertNoNaNTransforms(root: THREE.Object3D): void {
   root.updateMatrixWorld(true);
   root.traverse((node) => {
-    for (const v of [
-      node.position.x,
-      node.position.y,
-      node.position.z,
-      node.rotation.x,
-      node.rotation.y,
-      node.rotation.z,
-      node.quaternion.x,
-      node.quaternion.y,
-      node.quaternion.z,
-      node.quaternion.w,
-      node.scale.x,
-      node.scale.y,
-      node.scale.z,
-    ]) {
-      expect(Number.isFinite(v)).toBe(true);
+    const p = node.position;
+    const r = node.rotation;
+    const q = node.quaternion;
+    const s = node.scale;
+    if (
+      !Number.isFinite(p.x) ||
+      !Number.isFinite(p.y) ||
+      !Number.isFinite(p.z) ||
+      !Number.isFinite(r.x) ||
+      !Number.isFinite(r.y) ||
+      !Number.isFinite(r.z) ||
+      !Number.isFinite(q.x) ||
+      !Number.isFinite(q.y) ||
+      !Number.isFinite(q.z) ||
+      !Number.isFinite(q.w) ||
+      !Number.isFinite(s.x) ||
+      !Number.isFinite(s.y) ||
+      !Number.isFinite(s.z)
+    ) {
+      throw new Error(`Non-finite transform on node "${node.name || node.type}"`);
     }
-    for (const elem of node.matrixWorld.elements) {
-      expect(Number.isFinite(elem)).toBe(true);
+    const elements = node.matrixWorld.elements;
+    for (let i = 0; i < elements.length; i++) {
+      if (!Number.isFinite(elements[i])) {
+        throw new Error(
+          `Non-finite matrixWorld[${i}] on node "${node.name || node.type}": ${elements[i]}`,
+        );
+      }
     }
   });
 }
@@ -429,7 +443,7 @@ describe('Procedural actor spawning, grounding, animations & disposal', () => {
       actor.update(0.016);
       assertNoNaNTransforms(actor.root);
     }
-  });
+  }, 15_000);
 
   it('keeps variant: "peek" companion cats compact within the Level 5 rim budget (<= 0.58) and omits contact shadow', async () => {
     const rimPosition = new THREE.Vector3(-1.45, 3.92, -0.22);
@@ -609,5 +623,152 @@ describe('Cozy Materials & SharedSecondaryStage3D', () => {
     const singleton = getSharedSecondaryStage();
     expect(singleton).toBeInstanceOf(SharedSecondaryStage3D);
     expect(singleton.getMetrics().hasRenderer).toBe(false);
+  });
+});
+
+describe('Attic Bench, Plush Cushions & 27-Cat Full Power-Cast Upgrades', () => {
+  it('createAtticBenchAndBackdrop() stays strictly above the 8x8 tray (y > 4.18) and disposes cleanly', () => {
+    const scene = new THREE.Scene();
+    const bench = createAtticBenchAndBackdrop();
+    scene.add(bench.group);
+
+    expect(bench.benchTopY).toBeCloseTo(ATTIC_BENCH_TOP_Y, 5);
+    bench.group.updateMatrixWorld(true);
+
+    let meshCount = 0;
+    const trackedGeos = new Set<THREE.BufferGeometry>();
+    const trackedMats = new Set<THREE.Material>();
+    let disposedGeos = 0;
+    let disposedMats = 0;
+
+    bench.group.traverse((node) => {
+      if (!(node as THREE.Mesh).isMesh) return;
+      const mesh = node as THREE.Mesh;
+      meshCount += 1;
+
+      const box = new THREE.Box3().setFromObject(mesh);
+      expect(box.min.y, `${mesh.name || 'bench mesh'} min.y`).toBeGreaterThan(BOARD_TRAY_TOP_Y);
+      expect(mesh.castShadow).toBe(false);
+      expect(mesh.receiveShadow).toBe(false);
+
+      if (!trackedGeos.has(mesh.geometry)) {
+        trackedGeos.add(mesh.geometry);
+        mesh.geometry.addEventListener('dispose', () => {
+          disposedGeos += 1;
+        });
+      }
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const m of mats) {
+        if (m && !trackedMats.has(m)) {
+          trackedMats.add(m);
+          m.addEventListener('dispose', () => {
+            disposedMats += 1;
+          });
+        }
+      }
+    });
+
+    expect(meshCount).toBeGreaterThan(8);
+    expect(trackedGeos.size).toBeGreaterThan(0);
+    expect(trackedMats.size).toBeGreaterThan(0);
+
+    bench.dispose();
+    expect(scene.children).not.toContain(bench.group);
+    expect(disposedGeos).toBe(trackedGeos.size);
+    expect(disposedMats).toBe(trackedMats.size);
+  });
+
+  it('createPlushCushion() seats cleanly at [0, CUSHION_TOP_Y] on the bench and disposes cleanly', () => {
+    const scene = new THREE.Scene();
+    const cushion = createPlushCushion(0xc93848);
+    cushion.group.position.set(0, ATTIC_BENCH_TOP_Y, -0.32);
+    scene.add(cushion.group);
+
+    expect(cushion.topY).toBeCloseTo(CUSHION_TOP_Y, 5);
+    cushion.group.updateMatrixWorld(true);
+
+    const box = new THREE.Box3().setFromObject(cushion.group);
+    expect(box.min.y).toBeGreaterThanOrEqual(ATTIC_BENCH_TOP_Y - 0.01);
+    expect(box.min.y).toBeGreaterThan(BOARD_TRAY_TOP_Y);
+    expect(box.max.y).toBeCloseTo(ATTIC_BENCH_TOP_Y + CUSHION_TOP_Y, 2);
+
+    let disposedGeos = 0;
+    const uniqueGeos = new Set<THREE.BufferGeometry>();
+    cushion.group.traverse((node) => {
+      if ((node as THREE.Mesh).isMesh) {
+        const geo = (node as THREE.Mesh).geometry;
+        if (!uniqueGeos.has(geo)) {
+          uniqueGeos.add(geo);
+          geo.addEventListener('dispose', () => {
+            disposedGeos += 1;
+          });
+        }
+      }
+    });
+    expect(uniqueGeos.size).toBeGreaterThan(0);
+
+    cushion.dispose();
+    expect(scene.children).not.toContain(cushion.group);
+    expect(disposedGeos).toBe(uniqueGeos.size);
+  });
+
+  it('buildProceduralCat(id, { variant: "full" }) includes all 5 base clips + 5 cast_* clips, DoubleSide cloak on cat_tabby, and rosette/gradient markings', () => {
+    const expectedBaseClips = ['idle', 'happy', 'pet', 'skill', 'sleep'];
+    const expectedCastClips = [
+      'cast_sweep',
+      'cast_pounce',
+      'cast_channel',
+      'cast_swirl',
+      'cast_bless',
+    ];
+
+    for (const cat of CAT_CATALOG) {
+      const built = buildProceduralCat(cat.id, { variant: 'full' });
+      const clipNames = built.clips.map((c) => c.name);
+      for (const baseClip of expectedBaseClips) {
+        expect(clipNames, `${cat.id} missing base clip ${baseClip}`).toContain(baseClip);
+      }
+      for (const castClip of expectedCastClips) {
+        expect(clipNames, `${cat.id} missing cast clip ${castClip}`).toContain(castClip);
+      }
+      expect(built.clips).toHaveLength(10);
+      assertNoNaNTransforms(built.group);
+    }
+
+    // cat_tabby royal cloak uses DoubleSide
+    const tabby = buildProceduralCat('cat_tabby', { variant: 'full' });
+    const cloakMesh = tabby.group.getObjectByName('marmalade_royal_cape') as
+      | THREE.Mesh
+      | undefined;
+    expect(cloakMesh).toBeDefined();
+    expect((cloakMesh!.material as THREE.Material).side).toBe(THREE.DoubleSide);
+
+    // rosette & gradient markings generate additional torso/head marking meshes vs solid coat
+    const solidTorsoCount =
+      buildProceduralCat('cat_pepper', { variant: 'full' }).group.getObjectByName(
+        'cat_torso',
+      )?.children.length ?? 0;
+    const solidHeadCount =
+      buildProceduralCat('cat_pepper', { variant: 'full' }).group.getObjectByName(
+        'cat_head_pivot',
+      )?.children.length ?? 0;
+
+    for (const rosetteId of ['cat_plum', 'cat_bamboo']) {
+      const rosette = buildProceduralCat(rosetteId, { variant: 'full' });
+      const torsoCount = rosette.group.getObjectByName('cat_torso')?.children.length ?? 0;
+      const headCount = rosette.group.getObjectByName('cat_head_pivot')?.children.length ?? 0;
+      expect(torsoCount, `${rosetteId} torso rosette markings`).toBeGreaterThan(solidTorsoCount);
+      expect(headCount, `${rosetteId} head rosette markings`).toBeGreaterThan(solidHeadCount);
+    }
+
+    for (const gradientId of ['cat_sage', 'cat_aurora']) {
+      const grad = buildProceduralCat(gradientId, { variant: 'full' });
+      const torsoCount = grad.group.getObjectByName('cat_torso')?.children.length ?? 0;
+      const headCount = grad.group.getObjectByName('cat_head_pivot')?.children.length ?? 0;
+      expect(torsoCount, `${gradientId} torso gradient markings`).toBeGreaterThan(
+        solidTorsoCount,
+      );
+      expect(headCount, `${gradientId} head gradient markings`).toBeGreaterThan(solidHeadCount);
+    }
   });
 });

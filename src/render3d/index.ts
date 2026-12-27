@@ -1,10 +1,30 @@
 export {
   BoardScene3D,
   type BoardScene3DOptions,
+  type CompanionSkillCastOptions,
   type FlipStateSnapshot,
   type TileScreenRect,
   type WebGLMetrics,
 } from './BoardScene3D.ts';
+export {
+  ATTIC_BENCH_BOTTOM_Y,
+  ATTIC_BENCH_DEPTH,
+  ATTIC_BENCH_TOP_Y,
+  ATTIC_BENCH_WIDTH,
+  ATTIC_BENCH_Z,
+  ATTIC_STAGE_MAX_Y,
+  BOARD_TRAY_TOP_Y,
+  COMPANION_CUSHION_Z,
+  COMPANION_DOUBLE_OFFSET_X,
+  COMPANION_SINGLE_X,
+  COMPANION_TARGET_HEIGHT,
+  COMPANION_WORLD_Y,
+  createAtticBenchAndBackdrop,
+  createPlushCushion,
+  CUSHION_TOP_Y,
+  type AtticBenchBuildResult,
+  type PlushCushionBuildResult,
+} from './atticStageProps.ts';
 export {
   createPawGeometries,
   disposePawGeometries,
@@ -58,7 +78,9 @@ export {
 } from './stageManager.ts';
 export {
   buildProceduralCat,
+  CAT_BASE_BODY_HEIGHT,
   CAT_VISUAL_RECIPES,
+  getCatBodyHeight,
   type CatAccessoryKind,
   type CatCoatPattern,
   type CatEarStyle,

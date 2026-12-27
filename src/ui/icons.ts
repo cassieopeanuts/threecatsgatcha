@@ -29,7 +29,12 @@ export type CozyIconName =
   | 'machine'
   | 'wheel'
   | 'crown'
-  | 'book';
+  | 'book'
+  | 'menu'
+  | 'close'
+  | 'soundOn'
+  | 'soundOff'
+  | 'globe';
 
 const INK = '#5A3119';
 
@@ -193,7 +198,33 @@ const ICON_SVG: Record<CozyIconName, string> = {
     <path d="M4.5 6.5c2.2-.8 5-.5 7.5 1.2 2.5-1.7 5.3-2 7.5-1.2v11.8c-2.2-.8-5-.5-7.5 1.2-2.5-1.7-5.3-2-7.5-1.2V6.5z" fill="#FFF4DE" stroke="${INK}" stroke-width="1.6" stroke-linejoin="round"/>
     <path d="M12 7.7v11.8" stroke="${INK}" stroke-width="1.4"/>
   </svg>`,
+
+  menu: `<svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <path d="M5 7h14M5 12h14M5 17h14" stroke="${INK}" stroke-width="2.4" stroke-linecap="round"/>
+  </svg>`,
+
+  close: `<svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <path d="M6.5 6.5l11 11M17.5 6.5l-11 11" stroke="${INK}" stroke-width="2.4" stroke-linecap="round"/>
+  </svg>`,
+
+  soundOn: `<svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <path d="M4.5 9.5h3.8l4.9-4.1v13.2l-4.9-4.1H4.5a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1z" fill="#FFE08C" stroke="${INK}" stroke-width="1.7" stroke-linejoin="round"/>
+    <path d="M16.2 8.8a4.6 4.6 0 0 1 0 6.4M18.8 6.4a7.8 7.8 0 0 1 0 11.2" stroke="${INK}" stroke-width="1.8" stroke-linecap="round"/>
+  </svg>`,
+
+  soundOff: `<svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <path d="M4.5 9.5h3.8l4.9-4.1v13.2l-4.9-4.1H4.5a1 1 0 0 1-1-1v-3a1 1 0 0 1 1-1z" fill="#E8D8CA" stroke="${INK}" stroke-width="1.7" stroke-linejoin="round"/>
+    <path d="M16.2 9.2l4.4 5.6M20.6 9.2l-4.4 5.6" stroke="#B53852" stroke-width="2" stroke-linecap="round"/>
+  </svg>`,
+
+  globe: `<svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <circle cx="12" cy="12" r="8.2" fill="#E7F4FF" stroke="${INK}" stroke-width="1.7"/>
+    <ellipse cx="12" cy="12" rx="3.8" ry="8.2" stroke="${INK}" stroke-width="1.4"/>
+    <path d="M4.3 9.5h15.4M4.3 14.5h15.4" stroke="${INK}" stroke-width="1.4"/>
+  </svg>`,
 };
+
+let ribbonBannerCounter = 0;
 
 export function icon(name: CozyIconName, size = 16, className = ''): string {
   const cls = className ? `cozy-ico ${className}` : 'cozy-ico';
@@ -245,40 +276,44 @@ export function renderCozyRibbonBanner(
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;');
 
+  ribbonBannerCounter += 1;
+  const gradId = `cbGrad_${variant}_${ribbonBannerCounter}`;
+  const isLong = text.length > 13;
+
   return `
-    <div class="cozy-svg-banner cozy-svg-banner--${variant}">
-      <svg class="cozy-svg-banner-bg" viewBox="0 0 280 68" fill="none" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
+    <div class="cozy-svg-banner cozy-svg-banner--${variant} ${isLong ? 'is-long-title' : ''}">
+      <svg class="cozy-svg-banner-bg" viewBox="0 0 296 68" fill="none" xmlns="http://www.w3.org/2000/svg" preserveAspectRatio="xMidYMid meet" aria-hidden="true">
         <defs>
-          <linearGradient id="cbGrad_${variant}" x1="0" y1="16" x2="0" y2="56" gradientUnits="userSpaceOnUse">
+          <linearGradient id="${gradId}" x1="0" y1="16" x2="0" y2="56" gradientUnits="userSpaceOnUse">
             <stop offset="0" stop-color="${palette.ribbonTop}"/>
             <stop offset="1" stop-color="${palette.ribbonBot}"/>
           </linearGradient>
         </defs>
         <!-- Folded ribbon tails -->
-        <path d="M18 32L52 32L46 56L14 52L24 42L18 32Z" fill="${palette.tail}" stroke="${palette.stroke}" stroke-width="2.4" stroke-linejoin="round"/>
-        <path d="M262 32L228 32L234 56L266 52L256 42L262 32Z" fill="${palette.tail}" stroke="${palette.stroke}" stroke-width="2.4" stroke-linejoin="round"/>
+        <path d="M10 32L44 32L38 56L6 52L16 42L10 32Z" fill="${palette.tail}" stroke="${palette.stroke}" stroke-width="2.4" stroke-linejoin="round"/>
+        <path d="M286 32L252 32L258 56L290 52L280 42L286 32Z" fill="${palette.tail}" stroke="${palette.stroke}" stroke-width="2.4" stroke-linejoin="round"/>
         <!-- Pointed cat ears rising from crest -->
-        <path d="M84 22L92 4L114 18Z" fill="url(#cbGrad_${variant})" stroke="${palette.stroke}" stroke-width="2.6" stroke-linejoin="round"/>
-        <path d="M92 18L95 10L106 18Z" fill="${palette.earInner}"/>
-        <path d="M196 22L188 4L166 18Z" fill="url(#cbGrad_${variant})" stroke="${palette.stroke}" stroke-width="2.6" stroke-linejoin="round"/>
-        <path d="M188 18L185 10L174 18Z" fill="${palette.earInner}"/>
+        <path d="M92 22L100 4L122 18Z" fill="url(#${gradId})" stroke="${palette.stroke}" stroke-width="2.6" stroke-linejoin="round"/>
+        <path d="M100 18L103 10L114 18Z" fill="${palette.earInner}"/>
+        <path d="M204 22L196 4L174 18Z" fill="url(#${gradId})" stroke="${palette.stroke}" stroke-width="2.6" stroke-linejoin="round"/>
+        <path d="M196 18L193 10L182 18Z" fill="${palette.earInner}"/>
         <!-- Main sculpted wood/ribbon plaque -->
-        <rect x="44" y="16" width="192" height="39" rx="19.5" fill="${palette.stroke}" transform="translate(0,3)" opacity="0.28"/>
-        <rect x="44" y="16" width="192" height="39" rx="19.5" fill="url(#cbGrad_${variant})" stroke="${palette.stroke}" stroke-width="2.8"/>
-        <rect x="50" y="21" width="180" height="29" rx="14.5" stroke="#FFFFFF" stroke-opacity="0.55" stroke-width="1.5" stroke-dasharray="4 3"/>
+        <rect x="34" y="16" width="228" height="39" rx="19.5" fill="${palette.stroke}" transform="translate(0,3)" opacity="0.28"/>
+        <rect x="34" y="16" width="228" height="39" rx="19.5" fill="url(#${gradId})" stroke="${palette.stroke}" stroke-width="2.8"/>
+        <rect x="40" y="21" width="216" height="29" rx="14.5" stroke="#FFFFFF" stroke-opacity="0.55" stroke-width="1.5" stroke-dasharray="4 3"/>
         <!-- Left & right tiny painted paw stamps -->
         <g fill="${palette.paw}" opacity="0.72">
-          <circle cx="67" cy="38" r="3.4"/>
-          <circle cx="63" cy="32.5" r="1.5"/>
-          <circle cx="67" cy="31" r="1.5"/>
-          <circle cx="71" cy="32.5" r="1.5"/>
-          <circle cx="213" cy="38" r="3.4"/>
-          <circle cx="209" cy="32.5" r="1.5"/>
-          <circle cx="213" cy="31" r="1.5"/>
-          <circle cx="217" cy="32.5" r="1.5"/>
+          <circle cx="53" cy="38" r="3.1"/>
+          <circle cx="49" cy="32.8" r="1.4"/>
+          <circle cx="53" cy="31.3" r="1.4"/>
+          <circle cx="57" cy="32.8" r="1.4"/>
+          <circle cx="243" cy="38" r="3.1"/>
+          <circle cx="239" cy="32.8" r="1.4"/>
+          <circle cx="243" cy="31.3" r="1.4"/>
+          <circle cx="247" cy="32.8" r="1.4"/>
         </g>
         <!-- Specular rim highlight -->
-        <path d="M72 20.5H208" stroke="#FFFFFF" stroke-opacity="0.75" stroke-width="2" stroke-linecap="round"/>
+        <path d="M64 20.5H232" stroke="#FFFFFF" stroke-opacity="0.75" stroke-width="2" stroke-linecap="round"/>
       </svg>
       <span class="cozy-svg-banner-text" style="color:${palette.textColor}">${safeText}</span>
     </div>

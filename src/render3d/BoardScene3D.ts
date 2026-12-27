@@ -2,7 +2,27 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { hasReady3DModel } from '../assets/modelRegistry.ts';
-import type { BoardGrid, CascadeStep, CellCoord, Tile, TileKind } from '../core/types.ts';
+import type {
+  ActiveSkillKind,
+  BoardGrid,
+  CascadeStep,
+  CellCoord,
+  Tile,
+  TileKind,
+} from '../core/types.ts';
+import {
+  ATTIC_BENCH_TOP_Y,
+  ATTIC_STAGE_MAX_Y,
+  type AtticBenchBuildResult,
+  COMPANION_CUSHION_Z,
+  COMPANION_DOUBLE_OFFSET_X,
+  COMPANION_SINGLE_X,
+  COMPANION_TARGET_HEIGHT,
+  COMPANION_WORLD_Y,
+  createAtticBenchAndBackdrop,
+  createPlushCushion,
+  type PlushCushionBuildResult,
+} from './atticStageProps.ts';
 import {
   type AnimatedActor3D,
   crossFadeActorClip,
@@ -10,6 +30,7 @@ import {
   SpringValue,
   trySpawnActor3D,
 } from './catActor3D.ts';
+import { CAT_VISUAL_RECIPES, getCatBodyHeight } from './proceduralCats.ts';
 import { createPawGeometries, disposePawGeometries, type PawGeometries } from './pawGeometry.ts';
 import {
   createPawMaterialBank,
@@ -41,6 +62,12 @@ export interface FlipStateSnapshot {
   flippedCoords: CellCoord[];
 }
 
+export interface CompanionSkillCastOptions {
+  skillKind?: ActiveSkillKind;
+  targetCoords?: CellCoord[];
+  targetKind?: TileKind;
+}
+
 export interface WebGLMetrics {
   width: number;
   height: number;
@@ -48,6 +75,9 @@ export interface WebGLMetrics {
   meshCount: number;
   companionCats: number;
   activeOrbs: number;
+  activeTrailCount?: number;
+  activeCastType?: ActiveSkillKind | null;
+  cameraImpactIntensity?: number;
   isAnimating?: boolean;
   paused?: boolean;
   contextLost?: boolean;
@@ -69,9 +99,11 @@ interface CompanionCatSlot {
   catId: string;
   element: TileKind;
   actor: AnimatedActor3D;
+  cushion: PlushCushionBuildResult;
   baseX: number;
   baseY: number;
   baseZ: number;
+  baseScale: number;
   bounceSpring: SpringValue;
   clipMode: 'idle' | 'happy' | 'skill';
   clipRemainingSec: number;
@@ -80,6 +112,8 @@ interface CompanionCatSlot {
   upgradeToken: number;
 }
 
+type OrbTravelMode = 'board_to_cat' | 'cast_to_board' | 'cast_bomb' | 'cast_upward';
+
 interface MatchEnergyOrb {
   group: THREE.Group;
   coreMesh: THREE.Mesh;
@@ -87,14 +121,48 @@ interface MatchEnergyOrb {
   coreMat: THREE.MeshBasicMaterial;
   haloMat: THREE.MeshBasicMaterial;
   active: boolean;
+  mode: OrbTravelMode;
   delaySec: number;
   elapsedSec: number;
   durationSec: number;
   startPos: THREE.Vector3;
   ctrlPos: THREE.Vector3;
   endPos: THREE.Vector3;
+  lastTrailPos: THREE.Vector3;
+  swirlPhase: number;
+  swirlRadius: number;
   kind: TileKind;
   targetCatIdx: number;
+  targetCoord: CellCoord | null;
+  popOnArrive: boolean;
+}
+
+interface EnergyTrailNode {
+  mesh: THREE.Mesh;
+  material: THREE.MeshBasicMaterial;
+  active: boolean;
+  elapsedSec: number;
+  lifeSec: number;
+  startScale: number;
+  vx: number;
+  vy: number;
+  vz: number;
+}
+
+interface CastBeamSweep {
+  group: THREE.Group;
+  coreMesh: THREE.Mesh;
+  haloMesh: THREE.Mesh;
+  coreMat: THREE.MeshBasicMaterial;
+  haloMat: THREE.MeshBasicMaterial;
+  active: boolean;
+  elapsedSec: number;
+  durationSec: number;
+  rowY: number;
+  startX: number;
+  endX: number;
+  lastColIdx: number;
+  kind: TileKind;
 }
 
 interface DustMoteData {
@@ -208,20 +276,19 @@ const FLIP_DURATION_MS = 520;
 const FLIP_HOLD_NORM = 0.50;
 const GRAVITY_DURATION_MS = 270;
 const SETTLE_DURATION_MS = 210;
-const SPARKLE_POOL_SIZE = 240;
+const SPARKLE_POOL_SIZE = 280;
 const SPARKLES_PER_TILE_WAVE1 = 10;
 const SPARKLES_PER_TILE_WAVE2 = 6;
-const SHOCKWAVE_POOL_SIZE = 48;
+const SHOCKWAVE_POOL_SIZE = 64;
 const POPUP_POOL_SIZE = 12;
 const POPUP_DURATION_MS = 820;
-const PEEK_CAT_Y = 3.92;
-const PEEK_CAT_Z = -0.22;
-const PEEK_CAT_HEIGHT = 0.54;
-const PEEK_CAT_TWO_OFFSET_X = 1.45;
-const ORB_POOL_SIZE = 24;
-const MAX_ORBS_PER_BURST = 12;
-const DUST_MOTE_COUNT = 26;
+const ORB_POOL_SIZE = 40;
+const MAX_ORBS_PER_BURST = 16;
+const TRAIL_POOL_SIZE = 180;
+const BEAM_POOL_SIZE = 6;
+const DUST_MOTE_COUNT = 30;
 const DUST_MOTE_Z = -0.42;
+const CAMERA_IMPACT_MAX_SEC = 0.35;
 
 function easeOutCubic(t: number): number {
   const u = 1 - Math.max(0, Math.min(1, t));
@@ -256,10 +323,12 @@ export class BoardScene3D {
   private readonly tilesGroup: THREE.Group;
   private readonly vfxGroup: THREE.Group;
   private readonly companionGroup: THREE.Group;
+  private readonly atticStage: AtticBenchBuildResult;
   private readonly selectionRing: THREE.Mesh;
   private readonly selectionRingMat: THREE.MeshBasicMaterial;
   private readonly trayGlowMat: THREE.MeshBasicMaterial;
   private readonly trayGlowTexture: THREE.CanvasTexture;
+  private readonly rimAccentMat: THREE.MeshPhysicalMaterial;
   private readonly popupOverlayEl: HTMLDivElement;
 
   private readonly pawGeometries: PawGeometries;
@@ -267,10 +336,24 @@ export class BoardScene3D {
   private readonly sparklePool: SparkleParticle[] = [];
   private readonly shockwavePool: ShockwaveRing[] = [];
   private readonly orbPool: MatchEnergyOrb[] = [];
+  private readonly trailPool: EnergyTrailNode[] = [];
+  private readonly beamPool: CastBeamSweep[] = [];
   private readonly popupPool: PopupSlot[] = [];
   private readonly companionSlots: CompanionCatSlot[] = [];
   private readonly disposableGeometries: THREE.BufferGeometry[] = [];
   private readonly disposableMaterials: THREE.Material[] = [];
+
+  private readonly cameraRestPosition = new THREE.Vector3(0, 0, 22);
+  private readonly cameraRestTarget = new THREE.Vector3(0, 1.1, 0);
+  private readonly cameraShakeX = new SpringValue(0, 520, 32);
+  private readonly cameraShakeY = new SpringValue(0, 520, 32);
+  private readonly cameraZoomZ = new SpringValue(0, 440, 30);
+  private cameraImpactRemainingSec = 0;
+
+  private trayFlareIntensity = 0;
+  private readonly trayFlareColor = new THREE.Color('#ffd88a');
+  private activeCastType: ActiveSkillKind | null = null;
+  private activeCastRemainingSec = 0;
 
   private dustMotes: THREE.Points | null = null;
   private dustMoteTexture: THREE.CanvasTexture | null = null;
@@ -381,6 +464,10 @@ export class BoardScene3D {
     const trayResult = this.buildBoardTray();
     this.trayGlowMat = trayResult.glowMat;
     this.trayGlowTexture = trayResult.glowTexture;
+    this.rimAccentMat = trayResult.rimAccentMat;
+
+    this.atticStage = createAtticBenchAndBackdrop();
+    this.boardGroup.add(this.atticStage.group);
 
     const ringResult = this.buildSelectionRing();
     this.selectionRing = ringResult.ring;
@@ -390,6 +477,8 @@ export class BoardScene3D {
     this.initSparklePool();
     this.initShockwavePool();
     this.initOrbPool();
+    this.initTrailPool();
+    this.initBeamPool();
     this.initDustMotes();
     this.initPopupPool();
 
@@ -441,6 +530,7 @@ export class BoardScene3D {
   private buildBoardTray(): {
     glowMat: THREE.MeshBasicMaterial;
     glowTexture: THREE.CanvasTexture;
+    rimAccentMat: THREE.MeshPhysicalMaterial;
   } {
     const boardW = this.cols * CELL_SPACING;
     const boardH = this.rows * CELL_SPACING;
@@ -554,7 +644,7 @@ export class BoardScene3D {
       socketMatOdd,
     );
 
-    return { glowMat, glowTexture };
+    return { glowMat, glowTexture, rimAccentMat };
   }
 
   private buildSelectionRing(): {
@@ -642,7 +732,7 @@ export class BoardScene3D {
 
   private initOrbPool(): void {
     const coreGeo = new THREE.SphereGeometry(0.11, 12, 10);
-    const haloGeo = new THREE.SphereGeometry(0.20, 12, 10);
+    const haloGeo = new THREE.SphereGeometry(0.22, 12, 10);
     this.disposableGeometries.push(coreGeo, haloGeo);
 
     for (let i = 0; i < ORB_POOL_SIZE; i++) {
@@ -655,7 +745,7 @@ export class BoardScene3D {
       const haloMat = new THREE.MeshBasicMaterial({
         color: new THREE.Color('#ffd86b'),
         transparent: true,
-        opacity: 0.48,
+        opacity: 0.52,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       });
@@ -675,14 +765,101 @@ export class BoardScene3D {
         coreMat,
         haloMat,
         active: false,
+        mode: 'board_to_cat',
         delaySec: 0,
         elapsedSec: 0,
         durationSec: 0.54,
         startPos: new THREE.Vector3(),
         ctrlPos: new THREE.Vector3(),
         endPos: new THREE.Vector3(),
+        lastTrailPos: new THREE.Vector3(),
+        swirlPhase: 0,
+        swirlRadius: 0,
         kind: 'sun',
         targetCatIdx: 0,
+        targetCoord: null,
+        popOnArrive: false,
+      });
+    }
+  }
+
+  private initTrailPool(): void {
+    const trailGeo = new THREE.OctahedronGeometry(0.085, 0);
+    this.disposableGeometries.push(trailGeo);
+
+    for (let i = 0; i < TRAIL_POOL_SIZE; i++) {
+      const material = new THREE.MeshBasicMaterial({
+        color: new THREE.Color('#ffe599'),
+        transparent: true,
+        opacity: 0,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      this.disposableMaterials.push(material);
+
+      const mesh = new THREE.Mesh(trailGeo, material);
+      mesh.visible = false;
+      this.vfxGroup.add(mesh);
+
+      this.trailPool.push({
+        mesh,
+        material,
+        active: false,
+        elapsedSec: 0,
+        lifeSec: 0.28,
+        startScale: 1.0,
+        vx: 0,
+        vy: 0,
+        vz: 0,
+      });
+    }
+  }
+
+  private initBeamPool(): void {
+    const coreGeo = new THREE.CylinderGeometry(0.095, 0.095, 1.5, 10);
+    coreGeo.rotateZ(Math.PI / 2);
+    const haloGeo = new THREE.CylinderGeometry(0.24, 0.24, 1.85, 12);
+    haloGeo.rotateZ(Math.PI / 2);
+    this.disposableGeometries.push(coreGeo, haloGeo);
+
+    for (let i = 0; i < BEAM_POOL_SIZE; i++) {
+      const coreMat = new THREE.MeshBasicMaterial({
+        color: new THREE.Color('#fff9e6'),
+        transparent: true,
+        opacity: 0.95,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      const haloMat = new THREE.MeshBasicMaterial({
+        color: new THREE.Color('#ffd86b'),
+        transparent: true,
+        opacity: 0.56,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      this.disposableMaterials.push(coreMat, haloMat);
+
+      const coreMesh = new THREE.Mesh(coreGeo, coreMat);
+      const haloMesh = new THREE.Mesh(haloGeo, haloMat);
+      const group = new THREE.Group();
+      group.visible = false;
+      group.add(haloMesh, coreMesh);
+      this.vfxGroup.add(group);
+
+      this.beamPool.push({
+        group,
+        coreMesh,
+        haloMesh,
+        coreMat,
+        haloMat,
+        active: false,
+        elapsedSec: 0,
+        durationSec: 0.45,
+        rowY: 0,
+        startX: -4.2,
+        endX: 4.2,
+        lastColIdx: -1,
+        kind: 'sun',
       });
     }
   }
@@ -1070,6 +1247,108 @@ export class BoardScene3D {
     );
   }
 
+  private emitTrailNode(
+    x: number,
+    y: number,
+    z: number,
+    kind: TileKind,
+    startScale = 1.0,
+    driftScale = 1.0,
+  ): void {
+    const node = this.trailPool.find((t) => !t.active);
+    if (!node) return;
+
+    node.active = true;
+    node.elapsedSec = 0;
+    node.lifeSec = 0.24 + this.nextSparkleRand() * 0.12;
+    node.startScale = startScale;
+    node.vx = (this.nextSparkleRand() - 0.5) * 0.48 * driftScale;
+    node.vy = (this.nextSparkleRand() - 0.5) * 0.48 * driftScale;
+    node.vz = (0.15 + this.nextSparkleRand() * 0.35) * driftScale;
+
+    node.material.color
+      .set(PAW_VISUAL_SPECS[kind].sparkleColor)
+      .lerp(new THREE.Color('#ffffff'), 0.28);
+    node.material.opacity = 0.92;
+    node.mesh.position.set(x, y, z);
+    node.mesh.rotation.set(
+      this.nextSparkleRand() * Math.PI,
+      this.nextSparkleRand() * Math.PI,
+      this.nextSparkleRand() * Math.PI,
+    );
+    node.mesh.scale.setScalar(startScale);
+    node.mesh.visible = true;
+  }
+
+  private updateTrailNodes(dtSec: number): void {
+    for (const node of this.trailPool) {
+      if (!node.active) continue;
+      node.elapsedSec += dtSec;
+      const t = node.elapsedSec / node.lifeSec;
+      if (t >= 1) {
+        node.active = false;
+        node.mesh.visible = false;
+        node.material.opacity = 0;
+        continue;
+      }
+
+      node.mesh.position.x += node.vx * dtSec;
+      node.mesh.position.y += node.vy * dtSec;
+      node.mesh.position.z += node.vz * dtSec;
+      node.mesh.rotation.z += dtSec * 8.0;
+
+      const s = Math.max(0.01, node.startScale * (1 - easeInQuad(t)));
+      node.mesh.scale.setScalar(s);
+      node.material.opacity = 0.92 * (1 - t);
+    }
+  }
+
+  private updateCastBeams(dtSec: number): void {
+    for (const beam of this.beamPool) {
+      if (!beam.active) continue;
+      beam.elapsedSec += dtSec;
+      const t = Math.min(1, beam.elapsedSec / beam.durationSec);
+      const eased = easeInOutQuad(t);
+      const x = THREE.MathUtils.lerp(beam.startX, beam.endX, eased);
+      beam.group.position.set(x, beam.rowY, 0.34);
+
+      const pulse = 0.9 + Math.sin(t * Math.PI) * 0.45;
+      const fade = t > 0.8 ? Math.max(0.05, 1 - (t - 0.8) / 0.2) : 1;
+      beam.group.scale.set(1.0 + Math.sin(t * Math.PI) * 0.35, pulse * fade, pulse * fade);
+      beam.coreMat.opacity = 0.96 * fade;
+      beam.haloMat.opacity = 0.56 * fade;
+
+      const colIdx = Math.round(x / CELL_SPACING + (this.cols - 1) * 0.5);
+      if (colIdx >= 0 && colIdx < this.cols && colIdx !== beam.lastColIdx) {
+        beam.lastColIdx = colIdx;
+        const cx = this.colToX(colIdx);
+        this.emitShockwave(cx, beam.rowY, 0.28, beam.kind, 1.9);
+        this.emitSparkleBurst(cx, beam.rowY, 0.32, beam.kind, 1);
+        const tile = this.findTileAtCell(
+          Math.round((this.rows - 1) * 0.5 - beam.rowY / CELL_SPACING),
+          colIdx,
+        );
+        if (tile) {
+          tile.squishSpring.velocity = 2.2;
+        }
+      }
+
+      this.emitTrailNode(
+        x + (this.nextSparkleRand() - 0.5) * 0.28,
+        beam.rowY + (this.nextSparkleRand() - 0.5) * 0.16,
+        0.34,
+        beam.kind,
+        1.25,
+        1.2,
+      );
+
+      if (t >= 1) {
+        beam.active = false;
+        beam.group.visible = false;
+      }
+    }
+  }
+
   private updateEnergyOrbs(dtSec: number): void {
     for (const orb of this.orbPool) {
       if (!orb.active) continue;
@@ -1078,42 +1357,86 @@ export class BoardScene3D {
         continue;
       }
 
+      const wasHidden = !orb.group.visible;
       orb.group.visible = true;
       orb.elapsedSec += dtSec;
       const t = Math.min(1, orb.elapsedSec / orb.durationSec);
       const e = easeInOutQuad(t);
       const inv = 1 - e;
 
-      const x =
+      let x =
         inv * inv * orb.startPos.x +
         2 * inv * e * orb.ctrlPos.x +
         e * e * orb.endPos.x;
-      const y =
+      let y =
         inv * inv * orb.startPos.y +
         2 * inv * e * orb.ctrlPos.y +
         e * e * orb.endPos.y;
-      const z =
+      let z =
         inv * inv * orb.startPos.z +
         2 * inv * e * orb.ctrlPos.z +
         e * e * orb.endPos.z;
 
+      if (orb.swirlRadius > 0.001) {
+        const envelope = Math.sin(t * Math.PI);
+        const angle = orb.swirlPhase + t * Math.PI * 3.5;
+        x += Math.cos(angle) * orb.swirlRadius * envelope;
+        y += Math.sin(angle) * orb.swirlRadius * envelope * 0.65;
+        z += Math.sin(angle * 0.5) * orb.swirlRadius * 0.45 * envelope;
+      }
+
       orb.group.position.set(x, y, z);
+
+      if (wasHidden) {
+        orb.lastTrailPos.set(x, y, z);
+      } else if (orb.lastTrailPos.distanceToSquared(orb.group.position) >= 0.025) {
+        this.emitTrailNode(
+          x,
+          y,
+          z,
+          orb.kind,
+          orb.mode === 'cast_bomb' ? 1.25 : 0.92,
+          orb.mode === 'board_to_cat' ? 0.75 : 1.05,
+        );
+        orb.lastTrailPos.set(x, y, z);
+      }
 
       const pulse = 0.85 + Math.sin(t * Math.PI) * 0.42;
       const fade = t > 0.88 ? Math.max(0.05, 1 - (t - 0.88) / 0.12) : 1;
       orb.group.scale.setScalar(pulse * fade);
       orb.coreMat.opacity = 0.96 * fade;
-      orb.haloMat.opacity = 0.48 * fade;
+      orb.haloMat.opacity = 0.52 * fade;
 
       if (t >= 1) {
         orb.active = false;
         orb.group.visible = false;
-        this.emitShockwave(orb.endPos.x, orb.endPos.y, orb.endPos.z, orb.kind, 0.72);
-        const targetSlot = this.companionSlots[orb.targetCatIdx];
-        if (targetSlot) {
-          targetSlot.bounceSpring.velocity = Math.min(targetSlot.bounceSpring.velocity + 0.65, 2.4);
-          targetSlot.auraMat.color.set(PAW_VISUAL_SPECS[orb.kind].sparkleColor);
-          targetSlot.auraMat.opacity = Math.max(targetSlot.auraMat.opacity, 0.42);
+
+        if (orb.mode === 'board_to_cat') {
+          this.emitShockwave(orb.endPos.x, orb.endPos.y, orb.endPos.z, orb.kind, 0.88);
+          const targetSlot = this.companionSlots[orb.targetCatIdx];
+          if (targetSlot) {
+            targetSlot.bounceSpring.velocity = Math.min(targetSlot.bounceSpring.velocity + 0.75, 2.8);
+            targetSlot.auraMat.color.set(PAW_VISUAL_SPECS[orb.kind].sparkleColor);
+            targetSlot.auraMat.opacity = Math.max(targetSlot.auraMat.opacity, 0.48);
+          }
+        } else if (orb.mode === 'cast_bomb') {
+          this.emitShockwave(orb.endPos.x, orb.endPos.y, orb.endPos.z, orb.kind, 3.6);
+          this.emitShockwave(orb.endPos.x, orb.endPos.y, orb.endPos.z + 0.06, orb.kind, 2.3);
+          this.emitSparkleBurst(orb.endPos.x, orb.endPos.y, orb.endPos.z + 0.08, orb.kind, 1);
+          this.emitSparkleBurst(orb.endPos.x, orb.endPos.y, orb.endPos.z + 0.12, orb.kind, 2);
+          this.triggerCameraImpact(0.14, -0.18, -0.26, PAW_VISUAL_SPECS[orb.kind].sparkleColor, 0.95);
+        } else if (orb.mode === 'cast_to_board') {
+          this.emitShockwave(orb.endPos.x, orb.endPos.y, orb.endPos.z, orb.kind, 1.75);
+          this.emitSparkleBurst(orb.endPos.x, orb.endPos.y, orb.endPos.z + 0.05, orb.kind, 1);
+          if (orb.popOnArrive && orb.targetCoord) {
+            const tile = this.findTileAtCell(orb.targetCoord.row, orb.targetCoord.col);
+            if (tile) {
+              tile.squishSpring.velocity = 2.65;
+            }
+          }
+        } else if (orb.mode === 'cast_upward') {
+          this.emitShockwave(orb.endPos.x, orb.endPos.y, orb.endPos.z, orb.kind, 1.15);
+          this.emitSparkleBurst(orb.endPos.x, orb.endPos.y, orb.endPos.z, orb.kind, 2);
         }
       }
     }
@@ -1140,8 +1463,15 @@ export class BoardScene3D {
     for (const slot of this.companionSlots) {
       slot.actor.update(dtSec);
       const bounce = slot.bounceSpring.step(dtSec);
-      const idleBreath = Math.sin(this.totalTimeSec * 2.4 + slot.baseX) * 0.008;
-      slot.actor.root.position.y = slot.baseY + Math.max(-0.02, bounce * 0.55) + idleBreath;
+      const idleBreath = Math.sin(this.totalTimeSec * 2.4 + slot.baseX) * 0.012;
+      slot.actor.root.position.y = slot.baseY + Math.max(-0.03, bounce * 0.42) + idleBreath;
+      const squashY = 1 + Math.max(-0.08, Math.min(0.14, bounce * 0.09));
+      const squashXZ = 1 - Math.max(-0.05, Math.min(0.08, bounce * 0.045));
+      slot.actor.root.scale.set(
+        slot.baseScale * squashXZ,
+        slot.baseScale * squashY,
+        slot.baseScale * squashXZ,
+      );
 
       if (slot.clipMode !== 'idle') {
         slot.clipRemainingSec -= dtSec;
@@ -1662,6 +1992,26 @@ export class BoardScene3D {
     }
   }
 
+  private normalizeCompanionScale(actor: AnimatedActor3D): number {
+    actor.root.scale.setScalar(1);
+    actor.root.updateMatrixWorld(true);
+    const fullBox = new THREE.Box3().setFromObject(actor.modelGroup);
+    const fullSize = new THREE.Vector3();
+    fullBox.getSize(fullSize);
+    const bodyHeight = getCatBodyHeight(actor.modelGroup);
+    let scaleFactor = 1.0;
+    if (bodyHeight > 0.1 && fullSize.y > 0.1) {
+      scaleFactor = COMPANION_TARGET_HEIGHT / bodyHeight;
+      const maxAllowedHeight = Math.max(0.5, ATTIC_STAGE_MAX_Y - COMPANION_WORLD_Y);
+      if (fullSize.y * scaleFactor > maxAllowedHeight) {
+        scaleFactor = maxAllowedHeight / fullSize.y;
+      }
+      actor.root.scale.setScalar(scaleFactor);
+      actor.root.updateMatrixWorld(true);
+    }
+    return scaleFactor;
+  }
+
   public syncCompanionCats(catIds: string[], elements?: TileKind[]): void {
     if (this.disposed) return;
 
@@ -1683,8 +2033,8 @@ export class BoardScene3D {
 
     const xPositions =
       normalizedIds.length === 1
-        ? [0]
-        : [-PEEK_CAT_TWO_OFFSET_X, PEEK_CAT_TWO_OFFSET_X];
+        ? [COMPANION_SINGLE_X]
+        : [-COMPANION_DOUBLE_OFFSET_X, COMPANION_DOUBLE_OFFSET_X];
 
     const reusableByCatId = new Map<string, CompanionCatSlot[]>();
     for (const slot of this.companionSlots) {
@@ -1701,9 +2051,9 @@ export class BoardScene3D {
       const catId = normalizedIds[i];
       const element = resolvedElements[i];
       const baseX = xPositions[i];
-      const baseY = PEEK_CAT_Y;
-      const baseZ = PEEK_CAT_Z;
-      const yaw = baseX < 0 ? 0.10 : baseX > 0 ? -0.10 : 0;
+      const baseY = COMPANION_WORLD_Y;
+      const baseZ = COMPANION_CUSHION_Z;
+      const yaw = baseX < 0 ? 0.12 : baseX > 0 ? -0.12 : 0;
 
       const existingBucket = reusableByCatId.get(catId);
       const reused = existingBucket?.shift();
@@ -1713,23 +2063,32 @@ export class BoardScene3D {
         reused.baseX = baseX;
         reused.baseY = baseY;
         reused.baseZ = baseZ;
+        reused.cushion.group.position.set(baseX, ATTIC_BENCH_TOP_Y, COMPANION_CUSHION_Z);
         reused.actor.root.position.set(baseX, baseY, baseZ);
-        reused.actor.root.rotation.set(0.05, yaw, 0);
-        reused.auraRing.position.set(baseX, baseY + 0.24, baseZ + 0.10);
+        reused.actor.root.rotation.set(0.04, yaw, 0);
+        reused.auraRing.position.set(baseX, baseY + 0.92, baseZ + 0.22);
         this.companionSlots.push(reused);
         continue;
       }
 
+      const cushionHex = new THREE.Color(
+        CAT_VISUAL_RECIPES[catId]?.accentColor ?? PAW_VISUAL_SPECS[element].rimColor,
+      ).getHex();
+      const cushion = createPlushCushion(cushionHex);
+      cushion.group.position.set(baseX, ATTIC_BENCH_TOP_Y, COMPANION_CUSHION_Z);
+      this.companionGroup.add(cushion.group);
+
       const pos = new THREE.Vector3(baseX, baseY, baseZ);
       const actor = spawnProceduralActor3D(catId, pos, {
-        variant: 'peek',
-        targetHeightUnits: PEEK_CAT_HEIGHT,
-        contactShadow: false,
+        variant: 'full',
+        targetHeightUnits: COMPANION_TARGET_HEIGHT,
+        contactShadow: true,
       });
-      actor.root.rotation.set(0.05, yaw, 0);
+      const baseScale = this.normalizeCompanionScale(actor);
+      actor.root.rotation.set(0.04, yaw, 0);
       this.companionGroup.add(actor.root);
 
-      const auraGeo = new THREE.RingGeometry(0.18, 0.29, 28);
+      const auraGeo = new THREE.RingGeometry(0.58, 0.86, 32);
       const auraMat = new THREE.MeshBasicMaterial({
         color: new THREE.Color(PAW_VISUAL_SPECS[element].sparkleColor),
         transparent: true,
@@ -1739,7 +2098,7 @@ export class BoardScene3D {
         blending: THREE.AdditiveBlending,
       });
       const auraRing = new THREE.Mesh(auraGeo, auraMat);
-      auraRing.position.set(baseX, baseY + 0.24, baseZ + 0.10);
+      auraRing.position.set(baseX, baseY + 0.92, baseZ + 0.22);
       auraRing.visible = false;
       this.companionGroup.add(auraRing);
 
@@ -1748,9 +2107,11 @@ export class BoardScene3D {
         catId,
         element,
         actor,
+        cushion,
         baseX,
         baseY,
         baseZ,
+        baseScale,
         bounceSpring: new SpringValue(0, 280, 14),
         clipMode: 'idle',
         clipRemainingSec: 0,
@@ -1765,7 +2126,7 @@ export class BoardScene3D {
       }
     }
 
-    // Dispose any removed companion slots
+    // Dispose any removed companion slots and their cushions
     for (const remaining of reusableByCatId.values()) {
       for (const oldSlot of remaining) {
         this.disposeCompanionSlot(oldSlot);
@@ -1784,9 +2145,9 @@ export class BoardScene3D {
     token: number,
   ): Promise<void> {
     const glbActor = await trySpawnActor3D(catId, pos, {
-      variant: 'peek',
-      targetHeightUnits: PEEK_CAT_HEIGHT,
-      contactShadow: false,
+      variant: 'full',
+      targetHeightUnits: COMPANION_TARGET_HEIGHT,
+      contactShadow: true,
     });
     if (!glbActor) return;
     if (
@@ -1798,10 +2159,15 @@ export class BoardScene3D {
       return;
     }
 
+    slot.baseScale = this.normalizeCompanionScale(glbActor);
     glbActor.root.position.copy(slot.actor.root.position);
     glbActor.root.rotation.copy(slot.actor.root.rotation);
     if (slot.clipMode !== 'idle') {
-      glbActor.playClip(slot.clipMode, 0.12, slot.clipMode === 'skill');
+      const targetClip =
+        slot.clipMode === 'skill' && glbActor.actions.has('skill')
+          ? 'skill'
+          : slot.clipMode;
+      glbActor.playClip(targetClip, 0.12, slot.clipMode === 'skill');
     }
     slot.actor.dispose();
     slot.actor = glbActor;
@@ -1815,52 +2181,261 @@ export class BoardScene3D {
   private disposeCompanionSlot(slot: CompanionCatSlot): void {
     slot.upgradeToken = -1;
     slot.actor.dispose();
+    slot.cushion.dispose();
     slot.auraRing.removeFromParent();
     slot.auraRing.geometry.dispose();
     slot.auraMat.dispose();
   }
 
-  public triggerCompanionCheer(element?: TileKind): void {
+  public triggerCompanionCheer(element?: TileKind, comboIndex = 1): void {
     if (this.disposed || this.companionSlots.length === 0) return;
 
+    const isCombo = comboIndex >= 2;
     for (const slot of this.companionSlots) {
       const matches = element !== undefined && slot.element === element;
       slot.clipMode = 'happy';
-      slot.clipRemainingSec = 0.9;
+      slot.clipRemainingSec = isCombo ? 1.15 : 0.9;
       crossFadeActorClip(slot.actor, 'happy', 0.12);
-      slot.bounceSpring.velocity = matches ? 2.1 : 1.55;
+      const baseImpulse = matches ? 2.25 : 1.65;
+      slot.bounceSpring.velocity = isCombo ? baseImpulse * 1.45 : baseImpulse;
 
       const auraKind = element ?? slot.element;
       slot.auraMat.color.set(PAW_VISUAL_SPECS[auraKind].sparkleColor);
-      slot.auraMat.opacity = matches ? 0.62 : 0.34;
+      slot.auraMat.opacity = isCombo ? 0.76 : matches ? 0.62 : 0.34;
+
+      if (isCombo) {
+        this.emitSparkleBurst(slot.baseX, slot.baseY + 0.95, slot.baseZ + 0.25, auraKind, 2);
+      }
     }
   }
 
-  public triggerCompanionSkill(catIndex: number, element?: TileKind): void {
+  private spawnCastBolt(params: {
+    mode: OrbTravelMode;
+    startPos: THREE.Vector3;
+    ctrlPos: THREE.Vector3;
+    endPos: THREE.Vector3;
+    kind: TileKind;
+    durationSec: number;
+    delaySec?: number;
+    swirlPhase?: number;
+    swirlRadius?: number;
+    targetCoord?: CellCoord | null;
+    popOnArrive?: boolean;
+  }): void {
+    const orb = this.orbPool.find((o) => !o.active);
+    if (!orb) return;
+
+    const spec = PAW_VISUAL_SPECS[params.kind];
+    orb.coreMat.color.set(spec.sparkleColor).lerp(new THREE.Color('#ffffff'), 0.38);
+    orb.haloMat.color.set(spec.rimColor);
+    orb.coreMat.opacity = 0.96;
+    orb.haloMat.opacity = 0.54;
+
+    orb.mode = params.mode;
+    orb.kind = params.kind;
+    orb.targetCatIdx = 0;
+    orb.active = true;
+    orb.delaySec = params.delaySec ?? 0;
+    orb.elapsedSec = 0;
+    orb.durationSec = params.durationSec;
+    orb.startPos.copy(params.startPos);
+    orb.ctrlPos.copy(params.ctrlPos);
+    orb.endPos.copy(params.endPos);
+    orb.lastTrailPos.copy(params.startPos);
+    orb.swirlPhase = params.swirlPhase ?? 0;
+    orb.swirlRadius = params.swirlRadius ?? 0;
+    orb.targetCoord = params.targetCoord ? { ...params.targetCoord } : null;
+    orb.popOnArrive = Boolean(params.popOnArrive);
+
+    orb.group.position.copy(params.startPos);
+    orb.group.scale.setScalar(params.mode === 'cast_bomb' ? 1.28 : 0.95);
+    orb.group.visible = orb.delaySec === 0;
+  }
+
+  public triggerCompanionSkill(
+    catIndex: number,
+    element?: TileKind,
+    options?: CompanionSkillCastOptions,
+  ): void {
     if (this.disposed || this.companionSlots.length === 0) return;
     const slot = this.companionSlots[catIndex];
     if (!slot) return;
 
     const kind = element ?? slot.element ?? 'sun';
+    const skillKind = options?.skillKind;
+    const clipMap: Record<ActiveSkillKind, string> = {
+      clear_row: 'cast_sweep',
+      bomb_3x3: 'cast_pounce',
+      clear_color: 'cast_channel',
+      convert_color: 'cast_swirl',
+      add_moves: 'cast_bless',
+    };
+    const desiredClip = skillKind ? clipMap[skillKind] : 'skill';
+    const resolvedClip = slot.actor.actions.has(desiredClip) ? desiredClip : 'skill';
+
     slot.clipMode = 'skill';
-    slot.clipRemainingSec = 1.0;
-    slot.actor.playClip('skill', 0.10, true);
-    slot.bounceSpring.velocity = 2.6;
+    slot.clipRemainingSec = 1.05;
+    slot.actor.playClip(resolvedClip, 0.10, true);
+    slot.bounceSpring.velocity = skillKind === 'bomb_3x3' ? 3.2 : 2.6;
 
-    slot.auraMat.color.set(PAW_VISUAL_SPECS[kind].sparkleColor);
-    slot.auraMat.opacity = 0.85;
+    const effectKind = options?.targetKind ?? kind;
+    const spec = PAW_VISUAL_SPECS[effectKind];
+    slot.auraMat.color.set(spec.sparkleColor);
+    slot.auraMat.opacity = 0.9;
 
-    this.emitSparkleBurst(slot.baseX, slot.baseY + 0.24, slot.baseZ + 0.16, kind, 1);
-    this.emitShockwave(slot.baseX, slot.baseY + 0.24, slot.baseZ + 0.14, kind, 1.45);
+    this.activeCastType = skillKind ?? null;
+    this.activeCastRemainingSec = 0.95;
+
+    const castOrigin = new THREE.Vector3(slot.baseX, slot.baseY + 0.95, slot.baseZ + 0.26);
+    this.emitSparkleBurst(castOrigin.x, castOrigin.y, castOrigin.z, effectKind, 1);
+    this.emitShockwave(castOrigin.x, castOrigin.y, castOrigin.z, effectKind, 1.85);
+
+    const targetCoords = options?.targetCoords ?? [];
+
+    if (skillKind === 'clear_row') {
+      const targetRow = targetCoords[0]?.row ?? Math.floor(this.rows * 0.5);
+      const rowY = this.rowToY(targetRow);
+      const sweepFromLeft = slot.baseX <= 0;
+      const startX = sweepFromLeft ? this.colToX(0) - 0.5 : this.colToX(this.cols - 1) + 0.5;
+      const endX = sweepFromLeft ? this.colToX(this.cols - 1) + 0.5 : this.colToX(0) - 0.5;
+
+      // Homing launch bolt from cat to row start
+      this.spawnCastBolt({
+        mode: 'cast_to_board',
+        startPos: castOrigin,
+        ctrlPos: new THREE.Vector3((castOrigin.x + startX) * 0.5, (castOrigin.y + rowY) * 0.5 + 0.4, 1.15),
+        endPos: new THREE.Vector3(startX, rowY, 0.34),
+        kind: effectKind,
+        durationSec: 0.20,
+      });
+
+      const beam = this.beamPool.find((b) => !b.active);
+      if (beam) {
+        beam.active = true;
+        beam.elapsedSec = 0;
+        beam.durationSec = 0.46;
+        beam.rowY = rowY;
+        beam.startX = startX;
+        beam.endX = endX;
+        beam.lastColIdx = -1;
+        beam.kind = effectKind;
+        beam.coreMat.color.set(spec.sparkleColor).lerp(new THREE.Color('#ffffff'), 0.45);
+        beam.haloMat.color.set(spec.rimColor);
+        beam.group.position.set(startX, rowY, 0.34);
+        beam.group.visible = true;
+      }
+
+      this.triggerCameraImpact(0.14, -0.07, -0.16, spec.sparkleColor, 0.85);
+    } else if (skillKind === 'bomb_3x3') {
+      let cx = 0;
+      let cy = 0;
+      if (targetCoords.length > 0) {
+        for (const c of targetCoords) {
+          cx += this.colToX(c.col);
+          cy += this.rowToY(c.row);
+        }
+        cx /= targetCoords.length;
+        cy /= targetCoords.length;
+      }
+      this.spawnCastBolt({
+        mode: 'cast_bomb',
+        startPos: castOrigin,
+        ctrlPos: new THREE.Vector3((castOrigin.x + cx) * 0.5, (castOrigin.y + cy) * 0.5 + 0.65, 1.45),
+        endPos: new THREE.Vector3(cx, cy, 0.38),
+        kind: effectKind,
+        durationSec: 0.28,
+      });
+      this.triggerCameraImpact(-0.08, -0.12, -0.18, spec.sparkleColor, 0.92);
+    } else if (skillKind === 'clear_color') {
+      const bolts: CellCoord[] =
+        targetCoords.length > 0
+          ? targetCoords.slice(0, 14)
+          : Array.from(this.tilesById.values())
+              .filter((t) => t.kind === effectKind)
+              .slice(0, 14)
+              .map((t) => ({ row: t.row, col: t.col }));
+
+      bolts.forEach((coord, idx) => {
+        const tx = this.colToX(coord.col);
+        const ty = this.rowToY(coord.row);
+        this.spawnCastBolt({
+          mode: 'cast_to_board',
+          startPos: castOrigin,
+          ctrlPos: new THREE.Vector3(
+            (castOrigin.x + tx) * 0.5 + (idx % 2 === 0 ? -0.45 : 0.45),
+            (castOrigin.y + ty) * 0.5 + 0.35,
+            1.2,
+          ),
+          endPos: new THREE.Vector3(tx, ty, 0.3),
+          kind: effectKind,
+          durationSec: 0.36,
+          delaySec: idx * 0.02,
+          targetCoord: coord,
+          popOnArrive: false,
+        });
+      });
+      this.triggerCameraImpact(0.08, -0.09, -0.15, spec.sparkleColor, 0.95);
+    } else if (skillKind === 'convert_color') {
+      const targets: CellCoord[] =
+        targetCoords.length > 0
+          ? targetCoords.slice(0, 14)
+          : [{ row: Math.floor(this.rows * 0.5), col: Math.floor(this.cols * 0.5) }];
+
+      targets.forEach((coord, idx) => {
+        const tx = this.colToX(coord.col);
+        const ty = this.rowToY(coord.row);
+        this.spawnCastBolt({
+          mode: 'cast_to_board',
+          startPos: castOrigin,
+          ctrlPos: new THREE.Vector3((castOrigin.x + tx) * 0.5, (castOrigin.y + ty) * 0.5 + 0.45, 1.15),
+          endPos: new THREE.Vector3(tx, ty, 0.28),
+          kind: effectKind,
+          durationSec: 0.40,
+          delaySec: idx * 0.022,
+          swirlPhase: idx * 0.9,
+          swirlRadius: 0.26,
+          targetCoord: coord,
+          popOnArrive: true,
+        });
+      });
+      this.triggerCameraImpact(0.06, 0.07, -0.12, spec.sparkleColor, 0.78);
+    } else if (skillKind === 'add_moves') {
+      const starKind: TileKind = element ?? 'sky';
+      for (let i = 0; i < 12; i++) {
+        const targetX = -2.4 + (i / 11) * 2.4;
+        const targetY = ATTIC_STAGE_MAX_Y + 0.15 + (i % 3) * 0.12;
+        this.spawnCastBolt({
+          mode: 'cast_upward',
+          startPos: castOrigin,
+          ctrlPos: new THREE.Vector3(
+            (castOrigin.x + targetX) * 0.5 + (i % 2 === 0 ? -0.35 : 0.35),
+            castOrigin.y + 0.75,
+            0.9,
+          ),
+          endPos: new THREE.Vector3(targetX, targetY, 0.25),
+          kind: i % 2 === 0 ? 'sun' : starKind,
+          durationSec: 0.44,
+          delaySec: i * 0.024,
+          swirlPhase: i * 0.7,
+          swirlRadius: 0.12,
+        });
+      }
+      this.triggerCameraImpact(0.0, 0.09, -0.10, PAW_VISUAL_SPECS.sun.sparkleColor, 0.72);
+    } else {
+      this.triggerCameraImpact(0.08, -0.08, -0.12, spec.sparkleColor, 0.65);
+    }
   }
 
   public spawnMatchEnergyOrbs(
     sources: Array<{ row: number; col: number; kind: TileKind }>,
     targetCatIndex?: number,
+    comboIndex = 1,
   ): void {
     if (this.disposed || sources.length === 0) return;
 
-    const total = Math.min(sources.length, MAX_ORBS_PER_BURST);
+    const isCombo = comboIndex >= 2;
+    const cap = isCombo ? Math.min(20, ORB_POOL_SIZE) : MAX_ORBS_PER_BURST;
+    const total = Math.min(sources.length, cap);
     const step = sources.length / total;
 
     for (let i = 0; i < total; i++) {
@@ -1879,32 +2454,126 @@ export class BoardScene3D {
             ? Math.abs(targetCatIndex) % this.companionSlots.length
             : i % this.companionSlots.length;
         const cat = this.companionSlots[catIdx];
-        orb.endPos.set(cat.baseX, cat.baseY + 0.24, cat.baseZ + 0.16);
+        orb.endPos.set(cat.baseX, cat.baseY + 0.92, cat.baseZ + 0.24);
       } else {
-        orb.endPos.set(0, 4.18, 0.05);
+        orb.endPos.set(0, 4.6, 0.05);
       }
 
       const lateralSign = startX <= orb.endPos.x ? -1 : 1;
-      const midX = (startX + orb.endPos.x) * 0.5 + lateralSign * (0.35 + (i % 2) * 0.22);
-      const midY = (startY + orb.endPos.y) * 0.5 + 0.35;
-      orb.ctrlPos.set(midX, midY, 1.05);
+      const midX = (startX + orb.endPos.x) * 0.5 + lateralSign * (0.38 + (i % 2) * 0.24);
+      const midY = (startY + orb.endPos.y) * 0.5 + 0.38;
+      orb.ctrlPos.set(midX, midY, 1.12);
 
       const spec = PAW_VISUAL_SPECS[src.kind];
       orb.coreMat.color.set(spec.sparkleColor).lerp(new THREE.Color('#ffffff'), 0.35);
       orb.haloMat.color.set(spec.rimColor);
       orb.coreMat.opacity = 0.96;
-      orb.haloMat.opacity = 0.48;
+      orb.haloMat.opacity = 0.52;
 
+      orb.mode = 'board_to_cat';
       orb.kind = src.kind;
       orb.targetCatIdx = catIdx;
       orb.active = true;
-      orb.delaySec = i * 0.045;
+      orb.delaySec = i * (isCombo ? 0.03 : 0.042);
       orb.elapsedSec = 0;
-      orb.durationSec = 0.54;
+      orb.durationSec = isCombo ? 0.44 : 0.54;
+      orb.lastTrailPos.copy(orb.startPos);
+      orb.swirlPhase = i * 0.65;
+      orb.swirlRadius = isCombo ? 0.08 : 0.035;
+      orb.targetCoord = null;
+      orb.popOnArrive = false;
+
       orb.group.position.copy(orb.startPos);
-      orb.group.scale.setScalar(0.85);
+      orb.group.scale.setScalar(isCombo ? 1.02 : 0.88);
       orb.group.visible = orb.delaySec === 0;
     }
+  }
+
+  private triggerCameraImpact(
+    vx: number,
+    vy: number,
+    vz: number,
+    flareColor?: string,
+    flareStrength = 0.72,
+  ): void {
+    if (this.disposed || this.isPaused || this.flipHold) return;
+    this.cameraShakeX.velocity = THREE.MathUtils.clamp(this.cameraShakeX.velocity + vx * 8.5, -2.6, 2.6);
+    this.cameraShakeY.velocity = THREE.MathUtils.clamp(this.cameraShakeY.velocity + vy * 8.5, -2.6, 2.6);
+    this.cameraZoomZ.velocity = THREE.MathUtils.clamp(this.cameraZoomZ.velocity + vz * 8.5, -3.4, 3.4);
+    this.cameraImpactRemainingSec = CAMERA_IMPACT_MAX_SEC;
+    this.trayFlareIntensity = Math.min(1.0, Math.max(this.trayFlareIntensity, flareStrength));
+    if (flareColor) {
+      this.trayFlareColor.set(flareColor);
+    }
+  }
+
+  private resetCameraImpactImmediate(): void {
+    this.cameraImpactRemainingSec = 0;
+    this.cameraShakeX.position = 0;
+    this.cameraShakeX.velocity = 0;
+    this.cameraShakeY.position = 0;
+    this.cameraShakeY.velocity = 0;
+    this.cameraZoomZ.position = 0;
+    this.cameraZoomZ.velocity = 0;
+    this.trayFlareIntensity = 0;
+    this.rimAccentMat.emissive.set('#000000');
+    this.rimAccentMat.emissiveIntensity = 0;
+    this.applyCameraPose();
+  }
+
+  private updateCameraImpact(dtSec: number): void {
+    if (this.isPaused || this.flipHold || this.cameraImpactRemainingSec <= 0) {
+      if (
+        this.cameraImpactRemainingSec !== 0 ||
+        this.cameraShakeX.position !== 0 ||
+        this.cameraShakeY.position !== 0 ||
+        this.cameraZoomZ.position !== 0
+      ) {
+        this.cameraImpactRemainingSec = 0;
+        this.cameraShakeX.position = 0;
+        this.cameraShakeX.velocity = 0;
+        this.cameraShakeY.position = 0;
+        this.cameraShakeY.velocity = 0;
+        this.cameraZoomZ.position = 0;
+        this.cameraZoomZ.velocity = 0;
+        this.applyCameraPose();
+      }
+      return;
+    }
+
+    this.cameraImpactRemainingSec -= dtSec;
+    if (this.cameraImpactRemainingSec <= 0) {
+      this.cameraImpactRemainingSec = 0;
+      this.cameraShakeX.position = 0;
+      this.cameraShakeX.velocity = 0;
+      this.cameraShakeY.position = 0;
+      this.cameraShakeY.velocity = 0;
+      this.cameraZoomZ.position = 0;
+      this.cameraZoomZ.velocity = 0;
+    } else {
+      this.cameraShakeX.step(dtSec);
+      this.cameraShakeY.step(dtSec);
+      this.cameraZoomZ.step(dtSec);
+    }
+    this.applyCameraPose();
+  }
+
+  private applyCameraPose(): void {
+    const ox = this.isPaused || this.flipHold ? 0 : this.cameraShakeX.position;
+    const oy = this.isPaused || this.flipHold ? 0 : this.cameraShakeY.position;
+    const oz = this.isPaused || this.flipHold ? 0 : this.cameraZoomZ.position;
+
+    this.camera.position.set(
+      this.cameraRestPosition.x + ox,
+      this.cameraRestPosition.y + oy,
+      this.cameraRestPosition.z + oz,
+    );
+    this.camera.lookAt(
+      this.cameraRestTarget.x + ox * 0.35,
+      this.cameraRestTarget.y + oy * 0.35,
+      this.cameraRestTarget.z,
+    );
+    this.camera.updateMatrixWorld();
   }
 
   public setPaused(paused: boolean): void {
@@ -1914,6 +2583,7 @@ export class BoardScene3D {
     }
     this.isPaused = paused;
     if (paused) {
+      this.resetCameraImpactImmediate();
       if (this.rafId !== null) {
         cancelAnimationFrame(this.rafId);
         this.rafId = null;
@@ -1932,6 +2602,9 @@ export class BoardScene3D {
 
   public setFlipHold(holdAtPi: boolean): void {
     this.flipHold = holdAtPi;
+    if (holdAtPi) {
+      this.resetCameraImpactImmediate();
+    }
   }
 
   public getBackSwatchRgbs(): Record<TileKind, [number, number, number]> {
@@ -2031,6 +2704,22 @@ export class BoardScene3D {
       if (orb.active) activeOrbs++;
     }
 
+    let activeTrailCount = 0;
+    for (const node of this.trailPool) {
+      if (node.active) activeTrailCount++;
+    }
+    for (const beam of this.beamPool) {
+      if (beam.active) activeTrailCount++;
+    }
+
+    const cameraImpactIntensity = Number(
+      Math.hypot(
+        this.cameraShakeX.position,
+        this.cameraShakeY.position,
+        this.cameraZoomZ.position,
+      ).toFixed(4),
+    );
+
     return {
       width: this.renderer.domElement.width,
       height: this.renderer.domElement.height,
@@ -2038,6 +2727,9 @@ export class BoardScene3D {
       meshCount,
       companionCats: this.companionSlots.length,
       activeOrbs,
+      activeTrailCount,
+      activeCastType: this.activeCastType,
+      cameraImpactIntensity,
       isAnimating: this.isAnimating,
       paused: this.isPaused,
       contextLost: this.contextLost,
@@ -2058,12 +2750,18 @@ export class BoardScene3D {
     this.camera.aspect = aspect;
     this.camera.updateProjectionMatrix();
 
-    // Analytical framing for the full pastel tray (trayHalf = 4.16 for 8x8) at ~9° tilt,
-    // accounting for foreshortening of nearest tray corners, tangent edges, and edge flipped tiles.
-    const trayHalf = (Math.max(this.cols, this.rows) * CELL_SPACING + 0.32) * 0.5;
-    const trayFrontZ = -0.18;
-    const trayCornerRadius = 0.20;
+    // Symmetrical tilt-aware framing covering BOTH the 8x8 tray + bottom mid-flip row-7 excursion
+    // AND the upper attic bench + plush cushions + tallest companion cats (ATTIC_STAGE_MAX_Y = 6.75).
+    const trayHalf = (Math.max(this.cols, this.rows) * CELL_SPACING + 0.36) * 0.5;
+    const trayFrontZ = -0.17;
+    const trayCornerRadius = 0.22;
     const cornerHalf = trayHalf - trayCornerRadius * (1 - Math.SQRT1_2);
+
+    const flipHalfMax =
+      (Math.max(this.cols, this.rows) - 1) * 0.5 * CELL_SPACING + 0.45 * 1.18;
+    const flipZMax = 0.64 + 0.14 * 1.18;
+
+    const targetY = (-trayHalf + ATTIC_STAGE_MAX_Y) * 0.5 - 0.16;
 
     const tiltRad = THREE.MathUtils.degToRad(CAMERA_TILT_DEG);
     const sinTilt = Math.sin(tiltRad);
@@ -2073,34 +2771,29 @@ export class BoardScene3D {
     const tanVFovHalf = Math.tan(vFovHalfRad);
     const tanHFovHalf = tanVFovHalf * Math.max(aspect, 0.5);
 
-    const zNearTray = trayHalf * sinTilt + trayFrontZ * cosTilt;
-    const zNearCorner = cornerHalf * sinTilt + trayFrontZ * cosTilt;
-    const zNearTangent = (trayHalf - trayCornerRadius) * sinTilt + trayFrontZ * cosTilt;
-    const yCamTray = trayHalf * cosTilt - trayFrontZ * sinTilt;
-    const distVTray = yCamTray / tanVFovHalf + zNearTray;
-
-    const flipHalfMax =
-      (Math.max(this.cols, this.rows) - 1) * 0.5 * CELL_SPACING + 0.45 * 1.18;
-    const flipZMax = 0.64 + 0.14 * 1.18;
-    const yCamFlipBot = Math.abs(-flipHalfMax * cosTilt + flipZMax * sinTilt);
-    const zNearFlipBot = flipHalfMax * sinTilt + flipZMax * cosTilt;
-    const distVFlipBot = yCamFlipBot / tanVFovHalf + zNearFlipBot;
-
-    const yCamFlipTop = flipHalfMax * cosTilt + flipZMax * sinTilt;
-    const zNearFlipTop = -flipHalfMax * sinTilt + flipZMax * cosTilt;
-    const distVFlipTop = yCamFlipTop / tanVFovHalf + zNearFlipTop;
-
-    const distHCorner = cornerHalf / tanHFovHalf + zNearCorner;
-    const distHTangent = trayHalf / tanHFovHalf + zNearTangent;
-    const distHMid = trayHalf / tanHFovHalf + trayFrontZ * cosTilt;
+    const requiredDistV = (y: number, z: number): number => {
+      const u = (y - targetY) * cosTilt + z * sinTilt;
+      return Math.abs(u) / tanVFovHalf - (y - targetY) * sinTilt + z * cosTilt;
+    };
+    const requiredDistH = (x: number, y: number, z: number): number => {
+      return Math.abs(x) / tanHFovHalf - (y - targetY) * sinTilt + z * cosTilt;
+    };
 
     const dist =
-      Math.max(distVTray, distVFlipBot, distVFlipTop, distHCorner, distHTangent, distHMid) *
-      1.012;
+      Math.max(
+        requiredDistV(ATTIC_STAGE_MAX_Y, COMPANION_CUSHION_Z),
+        requiredDistV(ATTIC_STAGE_MAX_Y, 0.08),
+        requiredDistV(-trayHalf, trayFrontZ),
+        requiredDistV(-flipHalfMax, flipZMax),
+        requiredDistH(cornerHalf, -cornerHalf, trayFrontZ),
+        requiredDistH(cornerHalf, cornerHalf, trayFrontZ),
+        requiredDistH(trayHalf, 0, trayFrontZ),
+        requiredDistH(trayHalf - trayCornerRadius, -trayHalf, trayFrontZ),
+      ) * 1.015;
 
-    this.camera.position.set(0, -dist * sinTilt, dist * cosTilt);
-    this.camera.lookAt(0, 0, 0);
-    this.camera.updateMatrixWorld();
+    this.cameraRestTarget.set(0, targetY, 0);
+    this.cameraRestPosition.set(0, targetY - dist * sinTilt, dist * cosTilt);
+    this.applyCameraPose();
 
     this.renderFrame();
   }
@@ -2314,8 +3007,11 @@ export class BoardScene3D {
       this.updateSparkles(dtMs);
       this.updateShockwaves(dtMs);
       this.updateEnergyOrbs(dtSec);
+      this.updateCastBeams(dtSec);
+      this.updateTrailNodes(dtSec);
       this.updateDustMotes();
       this.updateCompanionCats(dtSec);
+      this.updateCameraImpact(dtSec);
       this.updatePopups(dtMs);
       this.updateIdleEffects(dtSec);
       this.renderFrame();
@@ -2326,7 +3022,27 @@ export class BoardScene3D {
   }
 
   private updateIdleEffects(dtSec: number): void {
-    this.trayGlowMat.opacity = 0.34 + Math.sin(this.totalTimeSec * 2.1) * 0.06;
+    if (this.activeCastRemainingSec > 0) {
+      this.activeCastRemainingSec = Math.max(0, this.activeCastRemainingSec - dtSec);
+      if (this.activeCastRemainingSec === 0) {
+        this.activeCastType = null;
+      }
+    }
+
+    if (this.trayFlareIntensity > 0) {
+      this.trayFlareIntensity = Math.max(0, this.trayFlareIntensity - dtSec * 2.6);
+    }
+
+    this.trayGlowMat.opacity =
+      0.34 + Math.sin(this.totalTimeSec * 2.1) * 0.06 + this.trayFlareIntensity * 0.42;
+
+    if (this.trayFlareIntensity > 0.005) {
+      this.rimAccentMat.emissive.copy(this.trayFlareColor);
+      this.rimAccentMat.emissiveIntensity = this.trayFlareIntensity * 0.55;
+    } else if (this.rimAccentMat.emissiveIntensity !== 0) {
+      this.rimAccentMat.emissive.set('#000000');
+      this.rimAccentMat.emissiveIntensity = 0;
+    }
 
     for (const tile of this.tilesById.values()) {
       tile.actor?.update(dtSec);
@@ -2565,6 +3281,22 @@ export class BoardScene3D {
         }
 
         this.emitMatchPopup(this.phase.step);
+
+        if (this.phase.step.comboIndex >= 2) {
+          const comboKind =
+            this.phase.step.matches[0]?.kind ??
+            this.phase.step.clearedTiles[0]?.tile.kind ??
+            'sun';
+          this.triggerCompanionCheer(comboKind, this.phase.step.comboIndex);
+          const comboBoost = Math.min(1.6, 0.7 + (this.phase.step.comboIndex - 2) * 0.25);
+          this.triggerCameraImpact(
+            0.05 * comboBoost,
+            -0.07 * comboBoost,
+            -0.11 * comboBoost,
+            PAW_VISUAL_SPECS[comboKind].sparkleColor,
+            0.65,
+          );
+        }
       }
 
       if (!this.phase.wave2Emitted && !this.flipHold && t >= 0.72) {
@@ -2719,6 +3451,22 @@ export class BoardScene3D {
       this.vfxGroup.remove(orb.group);
     }
     this.orbPool.length = 0;
+
+    for (const node of this.trailPool) {
+      node.active = false;
+      node.mesh.visible = false;
+      this.vfxGroup.remove(node.mesh);
+    }
+    this.trailPool.length = 0;
+
+    for (const beam of this.beamPool) {
+      beam.active = false;
+      beam.group.visible = false;
+      this.vfxGroup.remove(beam.group);
+    }
+    this.beamPool.length = 0;
+
+    this.atticStage.dispose();
 
     if (this.dustMotes) {
       this.dustMotes.removeFromParent();

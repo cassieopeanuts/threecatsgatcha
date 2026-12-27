@@ -9,7 +9,7 @@ import {
 import type { GameSnapshot, TileKind } from '../core/types.ts';
 import { CAT_BY_ID } from '../gacha/catalog.ts';
 import { t, type TranslationKey } from '../i18n/index.ts';
-import { icon } from './icons.ts';
+import { icon, renderCozyRibbonBanner } from './icons.ts';
 
 export interface TopHeaderActions {
   onSelectLevel: (levelId: number) => void;
@@ -24,6 +24,7 @@ export interface PlayHudActions {
   onHint?: () => void;
   onOpenHelp?: () => void;
   onShowHomeBonusInfo?: () => void;
+  onOpenMenu?: () => void;
 }
 
 export interface AbilityDockActions {
@@ -38,6 +39,11 @@ const TILE_NAME_KEYS: Record<TileKind, TranslationKey> = {
   sky: 'tile.sky',
   plum: 'tile.plum',
 };
+
+let trackedObjLevelId: number | null = null;
+let trackedObjMutationSeq = -1;
+let prevObjectivesMet: boolean[] = [];
+let justMetObjectiveIndices = new Set<number>();
 
 function escapeHtml(value: string): string {
   return value
@@ -63,7 +69,9 @@ export function renderTopHeader(
     const baseLabel = t(locale, 'hud.level', { level: lvl.id });
     const suffix = !isUnlocked ? ' 🔒' : isCleared ? ' ✓' : '';
 
-    return `<option value="${lvl.id}" ${isSelected ? 'selected' : ''} ${isUnlocked ? '' : 'disabled'}>${escapeHtml(`${baseLabel}${suffix}`)}</option>`;
+    return `<option value="${lvl.id}" ${isSelected ? 'selected' : ''} ${
+      isUnlocked ? '' : 'disabled'
+    }>${escapeHtml(`${baseLabel}${suffix}`)}</option>`;
   }).join('');
 
   container.innerHTML = `
@@ -146,10 +154,38 @@ export function renderPlayHud(
   const { locale, homeBonuses } = state;
   const levelDef = getLevelById(state.level.levelId);
 
+  const nextMet = levelDef.objectives.map((obj) =>
+    isObjectiveMet(obj, state.level),
+  );
+  const isLevelReset =
+    trackedObjLevelId !== state.level.levelId ||
+    state.boardMutationSeq < trackedObjMutationSeq ||
+    (state.level.score === 0 &&
+      state.lastCombo === 0 &&
+      state.lastCleared === 0);
+
+  if (isLevelReset) {
+    trackedObjLevelId = state.level.levelId;
+    trackedObjMutationSeq = state.boardMutationSeq;
+    prevObjectivesMet = nextMet;
+    justMetObjectiveIndices = new Set<number>();
+  } else if (state.boardMutationSeq !== trackedObjMutationSeq) {
+    trackedObjMutationSeq = state.boardMutationSeq;
+    const newlyMet = new Set<number>();
+    nextMet.forEach((met, idx) => {
+      if (met && !prevObjectivesMet[idx]) {
+        newlyMet.add(idx);
+      }
+    });
+    prevObjectivesMet = nextMet;
+    justMetObjectiveIndices = newlyMet;
+  }
+
   const objectivesHtml = levelDef.objectives
-    .map((obj) => {
+    .map((obj, idx) => {
       const progress = getObjectiveProgress(obj, state.level);
-      const met = isObjectiveMet(obj, state.level);
+      const met = nextMet[idx] ?? false;
+      const justMetClass = justMetObjectiveIndices.has(idx) ? 'is-just-met' : '';
       if (obj.type === 'collect_paw') {
         const kindLabel = t(locale, TILE_NAME_KEYS[obj.kind]);
         const text = t(locale, 'hud.objective.collect_paw', {
@@ -159,9 +195,9 @@ export function renderPlayHud(
         });
         const pawUrl = getCatAssets(obj.kind).pawFrontUrl;
         return `
-          <div class="objective-pill objective-pill--${obj.kind} ${met ? 'is-met' : ''}" data-objective-kind="${obj.kind}">
+          <div class="objective-pill objective-pill--${obj.kind} ${met ? 'is-met' : ''} ${justMetClass}" data-objective-kind="${obj.kind}">
             <span class="objective-paw-badge objective-paw-badge--${obj.kind}">
-              <img class="objective-paw-img" src="${pawUrl}" alt="" width="18" height="18" />
+              <img class="objective-paw-img" src="${pawUrl}" alt="" width="15" height="15" />
             </span>
             <span class="objective-text">${escapeHtml(text)}</span>
           </div>
@@ -173,7 +209,7 @@ export function renderPlayHud(
         target: progress.target,
       });
       return `
-        <div class="objective-pill objective-pill--score ${met ? 'is-met' : ''}" data-objective-kind="score">
+        <div class="objective-pill objective-pill--score ${met ? 'is-met' : ''} ${justMetClass}" data-objective-kind="score">
           <span class="score-star" aria-hidden="true">★</span>
           <span class="objective-text">${escapeHtml(text)}</span>
         </div>
@@ -188,20 +224,13 @@ export function renderPlayHud(
     homeBonuses.startingCharge > 0 ||
     homeBonuses.gachaDiscountPct > 0;
 
-  const homeBonusBadgeHtml = hasActiveHomeBonus
-    ? `<button type="button" class="home-bonus-badge" data-testid="home-bonus-badge" title="${escapeHtml(
-        t(locale, 'home.bonusSummaryTitle'),
-      )}">${escapeHtml(
-        t(locale, 'hud.homeBonus', { score: homeBonuses.scoreMultiplierPct }),
-      )}</button>`
-    : '';
-
   const comboHtml =
     state.lastCombo > 1
-      ? `<span class="combo-pill">${escapeHtml(t(locale, 'hud.combo', { count: state.lastCombo }))}</span>`
+      ? `<div class="hud-combo-floating" data-testid="hud-combo">
+          <span class="combo-pill">${escapeHtml(t(locale, 'hud.combo', { count: state.lastCombo }))}</span>
+        </div>`
       : '';
 
-  // Compute aggregate paw-charge % across equipped cats for the glowing attic progress bar
   let totalChargeCurrent = 0;
   let totalChargeCost = 0;
   for (const cid of state.equippedCatIds) {
@@ -216,96 +245,87 @@ export function renderPlayHud(
     totalChargeCost > 0
       ? Math.min(100, Math.round((totalChargeCurrent / totalChargeCost) * 100))
       : 0;
+  const isChargeReady = totalChargeCost > 0 && pawChargePct >= 100;
 
   container.innerHTML = `
-    <div class="hud-metrics-row">
-      <div class="metric-pill metric-moves wood-sign ${state.level.movesLeft <= 3 ? 'is-low' : ''}" data-testid="hud-moves">
-        <span class="metric-label">${escapeHtml(t(locale, 'hud.moves'))}</span>
-        <strong class="metric-value">${state.level.movesLeft}</strong>
+    ${comboHtml}
+    <div class="hud-attic-grid">
+      <div class="hud-flank-col hud-flank-col--left">
+        <div class="hanging-sign-wrap">
+          <div class="hanging-chains" aria-hidden="true">
+            <span class="sign-chain"></span>
+            <span class="sign-chain"></span>
+          </div>
+          <div
+            class="wood-signboard wood-signboard--moves ${state.level.movesLeft <= 3 ? 'is-low' : ''}"
+            data-testid="hud-moves"
+          >
+            <span class="signboard-label">${escapeHtml(t(locale, 'hud.movesColon'))}</span>
+            <strong class="signboard-value">${state.level.movesLeft}</strong>
+          </div>
+        </div>
       </div>
-      <div class="hud-paw-charge-mini" aria-label="${escapeHtml(t(locale, 'hud.pawCharge'))}">
-        <span class="hud-paw-charge-label">${escapeHtml(t(locale, 'hud.pawCharge'))}</span>
-        <span class="hud-paw-charge-track">
-          <span class="hud-paw-charge-fill" style="width: ${pawChargePct}%"></span>
-        </span>
+
+      <div class="hud-center-col">
+        <div class="hud-ribbon-wrap">
+          ${renderCozyRibbonBanner(t(locale, 'app.title'), 'gacha')}
+          <div class="play-level-badge" data-testid="play-level-badge">
+            ${escapeHtml(t(locale, 'hud.levelUpper', { level: state.level.levelId }))}
+          </div>
+        </div>
+        <div
+          class="hud-paw-charge ${isChargeReady ? 'is-ready' : ''}"
+          data-testid="hud-paw-charge"
+          aria-label="${escapeHtml(t(locale, 'hud.pawCharge'))}"
+        >
+          <span class="hud-paw-charge-title">${escapeHtml(t(locale, 'hud.pawCharge'))}</span>
+          <div class="hud-paw-charge-track">
+            <span class="hud-paw-charge-fill" style="width: ${pawChargePct}%"></span>
+            <span class="hud-paw-charge-pct">${pawChargePct}%</span>
+            ${isChargeReady ? '<span class="hud-paw-charge-glint" aria-hidden="true"></span>' : ''}
+          </div>
+        </div>
       </div>
-      <div class="metric-pill metric-score wood-sign" data-testid="hud-score">
-        <span class="metric-label">${escapeHtml(t(locale, 'hud.score'))}</span>
-        <strong class="metric-value">${state.level.score}</strong>
-      </div>
-      <div class="hud-combo-slot">
-        ${comboHtml}
+
+      <div class="hud-flank-col hud-flank-col--right">
+        <button
+          type="button"
+          class="play-menu-btn ${hasActiveHomeBonus ? 'has-home-bonus' : ''}"
+          data-testid="play-menu-btn"
+          title="${escapeHtml(t(locale, 'hud.openMenu'))}"
+          aria-label="${escapeHtml(t(locale, 'hud.openMenu'))}"
+        >
+          ${icon('menu', 18)}
+          ${hasActiveHomeBonus ? '<span class="play-menu-bonus-dot" aria-hidden="true"></span>' : ''}
+        </button>
+        <div class="hanging-sign-wrap">
+          <div class="hanging-chains" aria-hidden="true">
+            <span class="sign-chain"></span>
+            <span class="sign-chain"></span>
+          </div>
+          <div class="wood-signboard wood-signboard--score" data-testid="hud-score">
+            <span class="signboard-label">${escapeHtml(t(locale, 'hud.scoreColon'))}</span>
+            <strong class="signboard-value">${state.level.score}</strong>
+            <span class="signboard-star" aria-hidden="true">${icon('star', 15)}</span>
+          </div>
+        </div>
       </div>
     </div>
-    <div class="hud-actions-row">
-      <div class="hud-home-slot">
-        ${homeBonusBadgeHtml}
-      </div>
-      <div class="hud-actions">
-        <button
-          type="button"
-          class="hud-action-btn hud-action-btn--icon"
-          data-testid="hint-btn"
-          title="${escapeHtml(t(locale, 'hud.hint'))}"
-          aria-label="${escapeHtml(t(locale, 'hud.hint'))}"
-          ${state.level.status !== 'playing' ? 'disabled' : ''}
-        >
-          ${icon('hint', 17)}
-        </button>
-        <button
-          type="button"
-          class="hud-action-btn"
-          data-testid="shuffle-btn"
-          title="${escapeHtml(t(locale, 'hud.shuffle'))}"
-          ${state.level.status !== 'playing' ? 'disabled' : ''}
-        >
-          ${icon('shuffle', 13)}
-          <span>${escapeHtml(t(locale, 'hud.shuffle'))}</span>
-        </button>
-        <button
-          type="button"
-          class="hud-action-btn"
-          data-testid="restart-btn"
-          title="${escapeHtml(t(locale, 'hud.restart'))}"
-        >
-          ${icon('restart', 13)}
-          <span>${escapeHtml(t(locale, 'hud.restart'))}</span>
-        </button>
-        <button
-          type="button"
-          class="hud-action-btn hud-action-btn--icon"
-          data-testid="help-btn"
-          title="${escapeHtml(t(locale, 'hud.help'))}"
-          aria-label="${escapeHtml(t(locale, 'hud.help'))}"
-        >
-          ${icon('help', 16)}
-        </button>
-      </div>
-    </div>
+
     <div class="hud-objectives-row ${levelDef.objectives.length >= 4 ? 'is-compact' : ''}" data-testid="hud-objectives">
       ${objectivesHtml}
     </div>
   `;
 
   container
-    .querySelector<HTMLButtonElement>('[data-testid="hint-btn"]')
-    ?.addEventListener('click', () => actions.onHint?.());
-
-  container
-    .querySelector<HTMLButtonElement>('[data-testid="shuffle-btn"]')
-    ?.addEventListener('click', actions.onShuffle);
-
-  container
-    .querySelector<HTMLButtonElement>('[data-testid="restart-btn"]')
-    ?.addEventListener('click', actions.onRestart);
-
-  container
-    .querySelector<HTMLButtonElement>('[data-testid="help-btn"]')
-    ?.addEventListener('click', () => actions.onOpenHelp?.());
-
-  container
-    .querySelector<HTMLButtonElement>('[data-testid="home-bonus-badge"]')
-    ?.addEventListener('click', () => actions.onShowHomeBonusInfo?.());
+    .querySelector<HTMLButtonElement>('[data-testid="play-menu-btn"]')
+    ?.addEventListener('click', () => {
+      if (actions.onOpenMenu) {
+        actions.onOpenMenu();
+      } else {
+        actions.onOpenHelp?.();
+      }
+    });
 }
 
 export function renderAbilityDock(
@@ -315,27 +335,44 @@ export function renderAbilityDock(
 ): void {
   const { locale } = state;
   const maxSlots = GAME_CONFIG.gacha.maxEquippedCats;
-  const slotsHtml: string[] = [];
+  const equippedCats = state.equippedCatIds
+    .map((id) => ({
+      id,
+      cat: CAT_BY_ID.get(id),
+      owned: state.collection[id],
+    }))
+    .filter(
+      (
+        entry,
+      ): entry is {
+        id: string;
+        cat: NonNullable<typeof entry.cat>;
+        owned: NonNullable<typeof entry.owned>;
+      } => Boolean(entry.id && entry.cat && entry.owned),
+    )
+    .slice(0, maxSlots);
 
-  for (let i = 0; i < maxSlots; i++) {
-    const catId = state.equippedCatIds[i];
-    const cat = catId ? CAT_BY_ID.get(catId) : undefined;
-    const owned = catId ? state.collection[catId] : undefined;
-
-    if (!cat || !owned) {
-      slotsHtml.push(`
+  if (equippedCats.length === 0) {
+    container.innerHTML = `
+      <div class="ability-dock-empty-wrap">
         <button
           type="button"
-          class="ability-slot ability-slot--empty"
-          data-testid="ability-slot-empty-${i}"
+          class="ability-dock-collection-pill"
+          data-testid="ability-dock-open-collection"
         >
-          <span class="ability-empty-plus" aria-hidden="true">+</span>
-          <span class="ability-empty-label">${escapeHtml(t(locale, 'hud.emptySlot'))}</span>
+          ${icon('navCollection', 20)}
+          <span>${escapeHtml(t(locale, 'hud.openCollection'))}</span>
         </button>
-      `);
-      continue;
-    }
+      </div>
+    `;
+    container
+      .querySelector<HTMLButtonElement>('[data-testid="ability-dock-open-collection"]')
+      ?.addEventListener('click', actions.onOpenCollection);
+    return;
+  }
 
+  if (equippedCats.length === 1) {
+    const { cat } = equippedCats[0];
     const assets = getCatAssets(cat);
     const cost = cat.ability.active.chargeCost;
     const current = Math.min(cost, state.abilityCharges[cat.id] ?? 0);
@@ -347,70 +384,91 @@ export function renderAbilityDock(
       ? t(locale, 'hud.skillReady')
       : t(locale, 'hud.skillCharge', { current, cost });
 
-    slotsHtml.push(`
-      <button
-        type="button"
-        class="ability-slot ability-slot--${cat.element} ${isFull ? 'is-ready' : ''}"
-        data-testid="ability-btn-${cat.id}"
-        ${canActivate ? '' : 'disabled'}
-      >
-        <div class="ability-portrait-frame ability-portrait--${cat.element}">
-          <img class="ability-portrait-img" src="${assets.characterUrl}" alt="${escapeHtml(t(locale, cat.nameKey))}" width="44" height="44" />
-        </div>
-        <div class="ability-slot-body">
-          <div class="ability-slot-head">
-            <span class="cat-badge rarity-${cat.rarity}">${escapeHtml(cat.symbol)}</span>
-            <span class="ability-cat-name">${escapeHtml(t(locale, cat.nameKey))}</span>
+    container.innerHTML = `
+      <div class="ability-dock-grid ability-dock-grid--single">
+        <button
+          type="button"
+          class="ability-bar-single ability-slot--${cat.element} ${isFull ? 'is-ready' : ''}"
+          data-testid="ability-btn-${cat.id}"
+          ${canActivate ? '' : 'disabled'}
+        >
+          <span class="ability-single-star" aria-hidden="true">
+            ${icon('star', 20)}
+          </span>
+          <span class="ability-single-center">
+            <span class="ability-single-title-row">
+              <span class="ability-single-cat">${escapeHtml(t(locale, cat.nameKey))} · ${escapeHtml(t(locale, cat.ability.nameKey))}</span>
+            </span>
+            <span class="ability-single-track-row">
+              <span class="ability-single-kicker">${escapeHtml(t(locale, 'hud.catPower'))}</span>
+              <span class="ability-charge-track ability-charge-track--single">
+                <span class="ability-charge-fill paw-fill--${cat.element}" style="width: ${pct}%"></span>
+              </span>
+              <span class="ability-charge-text">${escapeHtml(chargeText)}</span>
+            </span>
+          </span>
+          <span class="ability-single-badge ability-portrait--${cat.element}">
+            <img class="ability-single-portrait" src="${assets.characterUrl}" alt="${escapeHtml(t(locale, cat.nameKey))}" width="32" height="32" />
+          </span>
+        </button>
+      </div>
+    `;
+
+    container
+      .querySelector<HTMLButtonElement>(`[data-testid="ability-btn-${cat.id}"]`)
+      ?.addEventListener('click', () => actions.onActivateAbility(cat.id));
+    return;
+  }
+
+  const cardsHtml = equippedCats
+    .map(({ cat }) => {
+      const assets = getCatAssets(cat);
+      const cost = cat.ability.active.chargeCost;
+      const current = Math.min(cost, state.abilityCharges[cat.id] ?? 0);
+      const isFull = current >= cost;
+      const canActivate = isFull && state.level.status === 'playing';
+      const pct =
+        cost > 0 ? Math.min(100, Math.round((current / cost) * 100)) : 100;
+      const chargeText = isFull
+        ? t(locale, 'hud.skillReady')
+        : t(locale, 'hud.skillCharge', { current, cost });
+
+      return `
+        <button
+          type="button"
+          class="ability-slot ability-slot--slim ability-slot--${cat.element} ${isFull ? 'is-ready' : ''}"
+          data-testid="ability-btn-${cat.id}"
+          ${canActivate ? '' : 'disabled'}
+        >
+          <div class="ability-portrait-frame ability-portrait-frame--slim ability-portrait--${cat.element}">
+            <img class="ability-portrait-img" src="${assets.characterUrl}" alt="${escapeHtml(t(locale, cat.nameKey))}" width="36" height="36" />
           </div>
-          <div class="ability-skill-name">${escapeHtml(t(locale, cat.ability.nameKey))}</div>
-          <div class="ability-charge-row">
-            <div class="ability-charge-track">
-              <div class="ability-charge-fill paw-fill--${cat.element}" style="width: ${pct}%"></div>
+          <div class="ability-slot-body">
+            <div class="ability-slot-head">
+              <span class="ability-cat-name">${escapeHtml(t(locale, cat.nameKey))}</span>
             </div>
-            <span class="ability-charge-text">${escapeHtml(chargeText)}</span>
+            <div class="ability-skill-name">${escapeHtml(t(locale, cat.ability.nameKey))}</div>
+            <div class="ability-charge-row">
+              <div class="ability-charge-track">
+                <div class="ability-charge-fill paw-fill--${cat.element}" style="width: ${pct}%"></div>
+              </div>
+              <span class="ability-charge-text">${escapeHtml(chargeText)}</span>
+            </div>
           </div>
-        </div>
-      </button>
-    `);
-  }
-
-  const equippedCount = state.equippedCatIds.filter((id) =>
-    Boolean(id && CAT_BY_ID.has(id) && state.collection[id]),
-  ).length;
-
-  let powerCur = 0;
-  let powerMax = 0;
-  for (const id of state.equippedCatIds) {
-    const cDef = id ? CAT_BY_ID.get(id) : undefined;
-    if (cDef && state.collection[id]) {
-      powerMax += cDef.ability.active.chargeCost;
-      powerCur += Math.min(cDef.ability.active.chargeCost, state.abilityCharges[id] ?? 0);
-    }
-  }
-  const powerPct = powerMax > 0 ? Math.min(100, Math.round((powerCur / powerMax) * 100)) : 0;
+        </button>
+      `;
+    })
+    .join('');
 
   container.innerHTML = `
-    <div class="ability-dock-header">
-      <span class="ability-dock-title">${icon('star', 14)} ${escapeHtml(t(locale, 'hud.catPower'))}</span>
-      <span class="ability-power-track" aria-hidden="true">
-        <span class="ability-power-fill" style="width: ${powerPct}%"></span>
-      </span>
-      <span class="ability-dock-count">${equippedCount}/${maxSlots}</span>
-    </div>
-    <div class="ability-dock-grid">
-      ${slotsHtml.join('')}
+    <div class="ability-dock-grid ability-dock-grid--double">
+      ${cardsHtml}
     </div>
   `;
 
-  for (const catId of state.equippedCatIds) {
+  for (const { cat } of equippedCats) {
     container
-      .querySelector<HTMLButtonElement>(`[data-testid="ability-btn-${catId}"]`)
-      ?.addEventListener('click', () => actions.onActivateAbility(catId));
+      .querySelector<HTMLButtonElement>(`[data-testid="ability-btn-${cat.id}"]`)
+      ?.addEventListener('click', () => actions.onActivateAbility(cat.id));
   }
-
-  container
-    .querySelectorAll<HTMLButtonElement>('[data-testid^="ability-slot-empty-"]')
-    .forEach((btn) => {
-      btn.addEventListener('click', actions.onOpenCollection);
-    });
 }

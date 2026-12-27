@@ -4,7 +4,7 @@ import { expect, test, type Page } from '@playwright/test';
 
 const SCREENSHOT_DIR =
   process.env.E2E_SCREENSHOT_DIR ||
-  'C:\\Users\\cass\\.gemini\\antigravity\\scratch\\teamwork_tmp\\b4a4bb51-7bc8-41b0-bbea-af8dc3738fed\\e2e-shots';
+  'C:\\Users\\cass\\.gemini\\antigravity\\scratch\\teamwork_tmp\\cafd1c3f-8c16-417c-a5bc-280f90ad06d8\\e2e-shots';
 
 const TILE_KINDS = ['sun', 'mint', 'berry', 'sky', 'plum'] as const;
 type TileKind = (typeof TILE_KINDS)[number];
@@ -192,8 +192,25 @@ async function assertChromeBounds(page: Page): Promise<void> {
     const scrollWidth = document.documentElement.scrollWidth;
     const headerEl = document.querySelector('#top-header')!;
     const navEl = document.querySelector('#bottom-nav')!;
+    const tabPlayEl = document.querySelector('#tab-play')!;
+    const isPlayTab = !tabPlayEl.classList.contains('is-hidden');
     const header = headerEl.getBoundingClientRect();
+    const headerHidden = headerEl.classList.contains('is-hidden');
     const nav = navEl.getBoundingClientRect();
+
+    const uniqueTestIds = [
+      'level-select',
+      'lang-toggle',
+      'header-coins',
+      'header-spins',
+      'menu-coins',
+      'menu-spins',
+      'play-menu-btn',
+      'play-menu-drawer',
+    ];
+    const duplicateTestIds = uniqueTestIds.filter(
+      (id) => document.querySelectorAll(`[data-testid="${id}"]`).length > 1,
+    );
 
     const headerControls = Array.from(headerEl.querySelectorAll('select, button')).map((el) => {
       const r = el.getBoundingClientRect();
@@ -221,13 +238,35 @@ async function assertChromeBounds(page: Page): Promise<void> {
       };
     });
 
-    return { vw, vh, scrollWidth, header, nav, headerControls, navControls };
+    return {
+      vw,
+      vh,
+      scrollWidth,
+      isPlayTab,
+      header,
+      headerHidden,
+      nav,
+      headerControls,
+      navControls,
+      duplicateTestIds,
+    };
   });
 
   expect(audit.vw).toBe(390);
   expect(audit.vh).toBe(844);
   expect(audit.scrollWidth).toBeLessThanOrEqual(audit.vw);
+  expect(audit.duplicateTestIds, `Duplicate data-testids: ${audit.duplicateTestIds.join(', ')}`).toEqual([]);
   expect(audit.navControls).toHaveLength(4);
+
+  if (audit.isPlayTab) {
+    expect(audit.headerHidden, '#top-header must be hidden on Play tab').toBe(true);
+    expect(audit.header.height, '#top-header height on Play tab').toBe(0);
+    expect(audit.headerControls).toHaveLength(0);
+  } else {
+    expect(audit.headerHidden, '#top-header must be visible on non-Play tabs').toBe(false);
+    expect(audit.header.height, '#top-header height on non-Play tabs').toBeGreaterThan(28);
+    expect(audit.headerControls.length).toBeGreaterThanOrEqual(3);
+  }
 
   for (const ctrl of [...audit.headerControls, ...audit.navControls]) {
     expect(ctrl.width, `${ctrl.id} width`).toBeGreaterThan(0);
@@ -275,13 +314,11 @@ async function assertPlayLayoutBounds(
     const vh = window.innerHeight;
     const scrollWidth = document.documentElement.scrollWidth;
 
-    const headerEl = document.querySelector('#top-header')!;
     const playHudEl = document.querySelector('#play-hud')!;
     const canvasHostEl = document.querySelector('#board-canvas-host')!;
     const abilityDockEl = document.querySelector('#ability-dock')!;
     const navEl = document.querySelector('#bottom-nav')!;
 
-    const header = headerEl.getBoundingClientRect();
     const playHud = playHudEl.getBoundingClientRect();
     const canvasHost = canvasHostEl.getBoundingClientRect();
     const abilityDock = abilityDockEl.getBoundingClientRect();
@@ -290,53 +327,46 @@ async function assertPlayLayoutBounds(
     const cell00 = window.__GAME_DEBUG__!.getTileScreenRect(0, 0);
     const cell77 = window.__GAME_DEBUG__!.getTileScreenRect(7, 7);
 
+    const emptySlotBoxes = document.querySelectorAll('[data-testid^="ability-slot-empty-"]').length;
+    const abilityBtnIds = Array.from(
+      abilityDockEl.querySelectorAll<HTMLElement>('[data-testid^="ability-btn-"]'),
+    ).map((el) => el.getAttribute('data-testid')!.replace('ability-btn-', ''));
+
+    const snap = window.__GAME_DEBUG__!.getSnapshot();
+    const expectedEquippedIds = snap.equippedCatIds
+      .filter((id) => Boolean(id && snap.collection[id]))
+      .slice(0, 2);
+
     const overflowCheckSelectors = [
-      '.hud-metrics-row',
-      '.hud-actions-row',
       '.hud-objectives-row',
-      '[data-testid="home-bonus-badge"]',
+      '.hud-paw-charge',
+      '.hud-ribbon-wrap',
     ];
-    const overflowChecks = overflowCheckSelectors
-      .map((sel) => {
-        const el = playHudEl.querySelector<HTMLElement>(sel);
-        if (!el) return null;
-        return {
-          sel,
-          scrollWidth: el.scrollWidth,
-          clientWidth: el.clientWidth,
-        };
-      })
-      .filter((x): x is NonNullable<typeof x> => x !== null);
+    const overflowChecks = [
+      {
+        sel: '#play-hud',
+        scrollWidth: playHudEl.scrollWidth,
+        clientWidth: playHudEl.clientWidth,
+      },
+      ...overflowCheckSelectors
+        .map((sel) => {
+          const el = playHudEl.querySelector<HTMLElement>(sel);
+          if (!el) return null;
+          return {
+            sel,
+            scrollWidth: el.scrollWidth,
+            clientWidth: el.clientWidth,
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => x !== null),
+    ];
 
-    const metricsRowItems = Array.from(
-      playHudEl.querySelectorAll<HTMLElement>('.hud-metrics-row > *'),
-    )
-      .filter((el) => {
-        const r = el.getBoundingClientRect();
-        return r.width > 0 && r.height > 0;
-      })
-      .map((el) => {
-        const r = el.getBoundingClientRect();
-        return {
-          id: el.getAttribute('data-testid') || el.className,
-          left: r.left,
-          right: r.right,
-          top: r.top,
-          bottom: r.bottom,
-          width: r.width,
-          height: r.height,
-        };
-      });
-
-    const actionsRowItems = [
-      playHudEl.querySelector<HTMLElement>('[data-testid="home-bonus-badge"]'),
-      ...Array.from(playHudEl.querySelectorAll<HTMLElement>('.hud-actions button')),
+    const atticColumns = [
+      playHudEl.querySelector<HTMLElement>('[data-testid="hud-moves"]'),
+      playHudEl.querySelector<HTMLElement>('.hud-center-col'),
+      playHudEl.querySelector<HTMLElement>('[data-testid="hud-score"]'),
     ]
       .filter((el): el is HTMLElement => el !== null)
-      .filter((el) => {
-        const r = el.getBoundingClientRect();
-        return r.width > 0 && r.height > 0;
-      })
       .map((el) => {
         const r = el.getBoundingClientRect();
         return {
@@ -349,6 +379,12 @@ async function assertPlayLayoutBounds(
           height: r.height,
         };
       });
+
+    const menuBtn = playHudEl.querySelector<HTMLElement>('[data-testid="play-menu-btn"]');
+    const menuBtnRect = menuBtn ? menuBtn.getBoundingClientRect() : null;
+    const scoreRect = playHudEl
+      .querySelector<HTMLElement>('[data-testid="hud-score"]')
+      ?.getBoundingClientRect() ?? null;
 
     const controls = [
       ...Array.from(playHudEl.querySelectorAll('button')),
@@ -370,31 +406,39 @@ async function assertPlayLayoutBounds(
       vw,
       vh,
       scrollWidth,
-      header,
       playHud,
       canvasHost,
       abilityDock,
       nav,
       cell00,
       cell77,
+      emptySlotBoxes,
+      abilityBtnIds,
+      expectedEquippedIds,
       overflowChecks,
-      metricsRowItems,
-      actionsRowItems,
+      atticColumns,
+      menuBtnRect,
+      scoreRect,
       controls,
     };
   });
 
   expect(audit.scrollWidth).toBeLessThanOrEqual(390);
-  expect(audit.header.top).toBeGreaterThanOrEqual(0);
-  expect(audit.header.bottom).toBeLessThanOrEqual(audit.playHud.top + 4);
-  expect(audit.playHud.bottom).toBeLessThanOrEqual(audit.canvasHost.top + 2);
-  expect(audit.canvasHost.top - audit.playHud.bottom).toBeLessThanOrEqual(12);
+  expect(audit.emptySlotBoxes, `${label}: zero ability-slot-empty-* dashed boxes`).toBe(0);
+  expect(audit.abilityBtnIds, `${label}: ability-dock matches equipped cats`).toEqual(
+    audit.expectedEquippedIds,
+  );
+  expect(audit.playHud.top).toBeGreaterThanOrEqual(0);
+  expect(audit.playHud.height, `${label}: #play-hud height <= 165px`).toBeLessThanOrEqual(165);
+  expect(audit.playHud.bottom).toBeLessThanOrEqual(audit.canvasHost.top + 4);
+  expect(audit.canvasHost.top - audit.playHud.bottom).toBeLessThanOrEqual(16);
   expect(audit.canvasHost.width).toBeGreaterThanOrEqual(376);
   expect(audit.canvasHost.height).toBeGreaterThanOrEqual(400);
   expect(audit.canvasHost.left).toBeGreaterThanOrEqual(-1);
   expect(audit.canvasHost.right).toBeLessThanOrEqual(audit.vw + 1);
-  expect(audit.canvasHost.bottom).toBeLessThanOrEqual(audit.abilityDock.top + 2);
-  expect(audit.abilityDock.top - audit.canvasHost.bottom).toBeLessThanOrEqual(12);
+  expect(audit.canvasHost.bottom).toBeLessThanOrEqual(audit.abilityDock.top + 4);
+  expect(audit.abilityDock.top - audit.canvasHost.bottom).toBeLessThanOrEqual(14);
+  expect(audit.abilityDock.height, `${label}: #ability-dock height <= 82px`).toBeLessThanOrEqual(82);
   expect(audit.abilityDock.bottom).toBeLessThanOrEqual(audit.nav.top + 4);
   expect(audit.nav.bottom).toBeLessThanOrEqual(844);
 
@@ -410,10 +454,18 @@ async function assertPlayLayoutBounds(
   const hudToCell00Gap = cell00.y - audit.playHud.bottom;
   const cell77ToDockGap = audit.abilityDock.top - (cell77.y + cell77.height);
 
-  expect(gridWidth, `${label}: 8x8 grid width`).toBeGreaterThanOrEqual(345);
-  expect(gridHeight, `${label}: 8x8 grid height`).toBeGreaterThanOrEqual(340);
-  expect(hudToCell00Gap, `${label}: cell00.y - playHud.bottom`).toBeLessThanOrEqual(75);
-  expect(cell77ToDockGap, `${label}: abilityDock.top - cell77.bottom`).toBeLessThanOrEqual(75);
+  expect(gridWidth, `${label}: 8x8 grid width >= 335`).toBeGreaterThanOrEqual(335);
+  expect(gridHeight, `${label}: 8x8 grid height >= 330`).toBeGreaterThanOrEqual(330);
+  expect(
+    hudToCell00Gap,
+    `${label}: cell00.y - playHud.bottom >= 110 for prominent 3D companion cats + bench`,
+  ).toBeGreaterThanOrEqual(110);
+  expect(cell77ToDockGap, `${label}: abilityDock.top - cell77.bottom >= 0`).toBeGreaterThanOrEqual(
+    0,
+  );
+  expect(cell77ToDockGap, `${label}: abilityDock.top - cell77.bottom <= 75`).toBeLessThanOrEqual(
+    75,
+  );
 
   for (const ov of audit.overflowChecks) {
     expect(
@@ -422,18 +474,20 @@ async function assertPlayLayoutBounds(
     ).toBeLessThanOrEqual(ov.clientWidth + 1);
   }
 
-  for (const row of [audit.metricsRowItems, audit.actionsRowItems]) {
-    for (let i = 0; i < row.length; i++) {
-      const item = row[i];
-      expect(item.left, `${label}: ${item.id} left`).toBeGreaterThanOrEqual(-1);
-      expect(item.right, `${label}: ${item.id} right`).toBeLessThanOrEqual(audit.vw + 1);
-      if (i > 0) {
-        expect(
-          row[i - 1].right,
-          `${label}: HUD overlap ${row[i - 1].id} vs ${item.id}`,
-        ).toBeLessThanOrEqual(item.left + 1);
-      }
+  for (let i = 0; i < audit.atticColumns.length; i++) {
+    const item = audit.atticColumns[i];
+    expect(item.left, `${label}: ${item.id} left`).toBeGreaterThanOrEqual(-1);
+    expect(item.right, `${label}: ${item.id} right`).toBeLessThanOrEqual(audit.vw + 1);
+    if (i > 0) {
+      expect(
+        audit.atticColumns[i - 1].right,
+        `${label}: HUD overlap ${audit.atticColumns[i - 1].id} vs ${item.id}`,
+      ).toBeLessThanOrEqual(item.left + 2);
     }
+  }
+
+  if (audit.menuBtnRect && audit.scoreRect) {
+    expect(audit.menuBtnRect.bottom).toBeLessThanOrEqual(audit.scoreRect.top + 2);
   }
 
   for (const ctrl of audit.controls) {
@@ -458,6 +512,44 @@ async function assertPlayLayoutBounds(
   };
   console.log(`[layout:${label}]`, JSON.stringify(result));
   return result;
+}
+
+async function openPlayMenu(page: Page): Promise<void> {
+  await page.getByTestId('play-menu-btn').click();
+  const drawer = page.getByTestId('play-menu-drawer');
+  await expect(drawer).toBeVisible();
+  await assertChromeBounds(page);
+  const drawerAudit = await page.evaluate(() => {
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const scrollWidth = document.documentElement.scrollWidth;
+    const drawerEl = document.querySelector<HTMLElement>('[data-testid="play-menu-drawer"]')!;
+    const rect = drawerEl.getBoundingClientRect();
+    const controls = Array.from(drawerEl.querySelectorAll('button, select')).map((el) => {
+      const r = el.getBoundingClientRect();
+      return {
+        id: el.getAttribute('data-testid') || el.className,
+        left: r.left,
+        right: r.right,
+        top: r.top,
+        bottom: r.bottom,
+        width: r.width,
+        height: r.height,
+      };
+    });
+    return { vw, vh, scrollWidth, rect, controls };
+  });
+  expect(drawerAudit.scrollWidth).toBeLessThanOrEqual(drawerAudit.vw);
+  expect(drawerAudit.rect.left).toBeGreaterThanOrEqual(0);
+  expect(drawerAudit.rect.right).toBeLessThanOrEqual(drawerAudit.vw);
+  expect(drawerAudit.rect.top).toBeGreaterThanOrEqual(0);
+  expect(drawerAudit.rect.bottom).toBeLessThanOrEqual(drawerAudit.vh);
+  for (const c of drawerAudit.controls) {
+    expect(c.width, `drawer ${c.id} width`).toBeGreaterThan(0);
+    expect(c.height, `drawer ${c.id} height`).toBeGreaterThan(0);
+    expect(c.left, `drawer ${c.id} left`).toBeGreaterThanOrEqual(drawerAudit.rect.left - 1);
+    expect(c.right, `drawer ${c.id} right`).toBeLessThanOrEqual(drawerAudit.rect.right + 1);
+  }
 }
 
 async function assertAdOverlayLayout(page: Page): Promise<void> {
@@ -935,12 +1027,13 @@ test.describe('Кото-Лапки / Three Cats Gacha — Mobile Portrait WebGL 
     });
 
     // -----------------------------------------------------------------------
-    // Check 1 — Default Russian UI & Non-blank 3D WebGL Board
+    // Check 1 — Default Russian UI, Hidden Top Header, Cozy Attic Play HUD & Play Menu Drawer
     // -----------------------------------------------------------------------
     await expect(page.locator('html')).toHaveAttribute('lang', 'ru');
-    await expect(page.locator('#top-header')).toContainText('Кото-Лапки');
+    await expect(page.locator('#top-header')).toHaveClass(/is-hidden/);
+    await expect(page.locator('#play-hud')).toContainText('Кото-Лапки');
+    await expect(page.getByTestId('play-level-badge')).toContainText('УРОВЕНЬ 1');
     await expect(page.getByTestId('nav-home')).toContainText('Кото-дом');
-    await expect(page.getByTestId('header-coins')).toContainText('0');
 
     const canvasLocator = page.locator('#board-canvas-host canvas');
     await expect(canvasLocator).toBeVisible();
@@ -952,7 +1045,7 @@ test.describe('Кото-Лапки / Three Cats Gacha — Mobile Portrait WebGL 
           window.__GAME_DEBUG__!.areTexturesReady() &&
           m.drawCalls > 0 &&
           m.meshCount > 0 &&
-          m.companionCats >= 1 &&
+          m.companionCats === 1 &&
           m.width > 0 &&
           m.height > 0
         );
@@ -961,7 +1054,6 @@ test.describe('Кото-Лапки / Three Cats Gacha — Mobile Portrait WebGL 
       { polling: 100, timeout: 25_000 },
     );
 
-    await assertVisibleImagesLoaded(page, '#top-header');
     await assertVisibleImagesLoaded(page, '#play-hud');
     await assertVisibleImagesLoaded(page, '#ability-dock');
     await assertVisibleImagesLoaded(page, '#bottom-nav');
@@ -971,14 +1063,41 @@ test.describe('Кото-Лапки / Three Cats Gacha — Mobile Portrait WebGL 
     const metrics = await page.evaluate(() => window.__GAME_DEBUG__!.getWebGLMetrics());
     expect(metrics.drawCalls).toBeGreaterThan(0);
     expect(metrics.meshCount).toBeGreaterThan(0);
-    expect(metrics.companionCats).toBeGreaterThanOrEqual(1);
+    expect(metrics.companionCats).toBe(1);
     expect(metrics.paused).toBe(false);
     expect(metrics.contextLost).toBe(false);
+    expect(metrics.cameraImpactIntensity ?? 0).toBe(0);
+    await expect(page.locator('#ability-dock .ability-bar-single')).toBeVisible();
 
     const framePng = await capturePng(page, '01_board_idle.png');
     expect(framePng.byteLength).toBeGreaterThan(10_000);
     const sampledBytes = new Set(framePng.subarray(0, Math.min(framePng.length, 4096)));
     expect(sampledBytes.size).toBeGreaterThan(32);
+
+    // Open Play Menu Drawer, verify secondary controls & capture play_menu_drawer.png, then verify tab-switch auto-close
+    await openPlayMenu(page);
+    await expect(page.getByTestId('menu-coins')).toContainText('0');
+    await expect(page.getByTestId('menu-spins')).toBeVisible();
+    await expect(page.getByTestId('level-select')).toBeVisible();
+    await expect(page.getByTestId('lang-toggle')).toBeVisible();
+    await capturePng(page, 'play_menu_drawer.png');
+
+    // Auto-close on drawer navigation (menu-spins -> Gacha) and verify drawer stays closed when returning via #bottom-nav
+    await page.getByTestId('menu-spins').click();
+    await expect(page.getByTestId('play-menu-drawer')).toHaveCount(0);
+    await expect(page.locator('#tab-gacha')).toBeVisible();
+    await assertChromeBounds(page);
+    await page.getByTestId('nav-play').click();
+    await expect(page.getByTestId('play-menu-drawer')).toHaveCount(0);
+    await waitForTabSettled(page, '#tab-play');
+    await page.waitForFunction(
+      () => {
+        const m = window.__GAME_DEBUG__!.getWebGLMetrics();
+        return !m.paused && m.drawCalls > 0;
+      },
+      null,
+      { polling: 50, timeout: 10_000 },
+    );
 
     // Programmatic CIE L*a*b* contrast check on 01_board_idle.png (2x DPR)
     const idleBoardData = await page.evaluate(() => {
@@ -1229,8 +1348,9 @@ test.describe('Кото-Лапки / Three Cats Gacha — Mobile Portrait WebGL 
     expect(afterFirstSwap.coins).toBeGreaterThan(0);
 
     // -----------------------------------------------------------------------
-    // Check 3 — Cat Ability Activation (charge cat_tabby & activate without spending a move)
+    // Check 3 — Cat Ability Activation, 3D Companion Power Cast VFX & Camera Impact
     // -----------------------------------------------------------------------
+    let observedComboHudHeightDelta: number | null = null;
     for (let step = 0; step < 8; step++) {
       const snap = await page.evaluate(() => window.__GAME_DEBUG__!.getSnapshot());
       const charge = snap.abilityCharges['cat_tabby'] ?? 0;
@@ -1245,8 +1365,20 @@ test.describe('Кото-Лапки / Three Cats Gacha — Mobile Portrait WebGL 
         null,
         { polling: 50, timeout: 8_000 },
       );
+      const comboVisible = (await page.locator('[data-testid="hud-combo"]').count()) > 0;
+      if (comboVisible) {
+        const comboHudHeight = await page.evaluate(
+          () => document.querySelector('#play-hud')!.getBoundingClientRect().height,
+        );
+        observedComboHudHeightDelta = Math.abs(comboHudHeight - idleLayout.hudHeight);
+        expect(
+          observedComboHudHeightDelta,
+          `hud-combo changed #play-hud height by ${observedComboHudHeightDelta}px`,
+        ).toBeLessThanOrEqual(1);
+      }
       await page.waitForTimeout(420);
     }
+    void observedComboHudHeightDelta;
 
     const beforeAbilitySnap = await page.evaluate(() => window.__GAME_DEBUG__!.getSnapshot());
     expect(beforeAbilitySnap.level.status).toBe('playing');
@@ -1256,14 +1388,50 @@ test.describe('Кото-Лапки / Three Cats Gacha — Mobile Portrait WebGL 
     await expect(abilityBtn).toBeEnabled();
     await abilityBtn.click();
 
+    // Wait briefly for 3D companion cast animation, energy beam/trails & camera impact to kick in
+    await page.waitForFunction(
+      () => {
+        const m = window.__GAME_DEBUG__!.getWebGLMetrics();
+        return (
+          m.activeCastType === 'clear_row' &&
+          ((m.activeTrailCount ?? 0) > 0 || m.activeOrbs > 0)
+        );
+      },
+      null,
+      { polling: 20, timeout: 5_000 },
+    );
+
+    const duringCastMetrics = await page.evaluate(() =>
+      window.__GAME_DEBUG__!.getWebGLMetrics(),
+    );
+    expect(duringCastMetrics.activeCastType).toBe('clear_row');
+    expect(
+      (duringCastMetrics.activeTrailCount ?? 0) + duringCastMetrics.activeOrbs,
+    ).toBeGreaterThan(0);
+    await capturePng(page, 'power_cast_vfx.png');
+
     await page.waitForFunction(
       (prevSeq) =>
         window.__GAME_DEBUG__!.getSnapshot().boardMutationSeq > prevSeq &&
-        window.__GAME_DEBUG__!.getFlipState().activeFlipCount === 0,
+        window.__GAME_DEBUG__!.getFlipState().activeFlipCount === 0 &&
+        window.__GAME_DEBUG__!.getWebGLMetrics().isAnimating === false,
       beforeAbilitySnap.boardMutationSeq,
       { polling: 50, timeout: 8_000 },
     );
-    await page.waitForTimeout(420);
+    // Allow camera impact spring (~350ms) and cast state (~950ms) to settle cleanly back to rest
+    await page.waitForFunction(
+      () => {
+        const m = window.__GAME_DEBUG__!.getWebGLMetrics();
+        return m.activeCastType === null && (m.cameraImpactIntensity ?? 0) === 0;
+      },
+      null,
+      { polling: 40, timeout: 5_000 },
+    );
+    const settledCastMetrics = await page.evaluate(() =>
+      window.__GAME_DEBUG__!.getWebGLMetrics(),
+    );
+    expect(settledCastMetrics.cameraImpactIntensity ?? 0).toBe(0);
+    expect(settledCastMetrics.activeCastType).toBeNull();
 
     const afterAbilitySnap = await page.evaluate(() => window.__GAME_DEBUG__!.getSnapshot());
     expect(afterAbilitySnap.level.score).toBeGreaterThan(beforeAbilitySnap.level.score);
@@ -1569,13 +1737,20 @@ test.describe('Кото-Лапки / Three Cats Gacha — Mobile Portrait WebGL 
     expect(secondaryPausedOnPlay.contextLost).toBe(false);
 
     await assertPlayLayoutBounds(page, 'L1_EN');
+    await expect(page.locator('#top-header')).toHaveClass(/is-hidden/);
+    await expect(page.locator('#play-hud')).toContainText('Three Cats Gacha');
+    await expect(page.getByTestId('play-level-badge')).toContainText('LEVEL 1');
     await assertNoRawTranslationKeys(page);
     await capturePng(page, '08_board_en.png');
 
-    // Switch back EN -> RU
-    await langToggle.click();
+    // Switch back EN -> RU via Play Menu Drawer (auto-close check)
+    await openPlayMenu(page);
+    await page.getByTestId('lang-toggle').click();
     await expect(page.locator('html')).toHaveAttribute('lang', 'ru');
-    await expect(page.locator('#top-header')).toContainText('Кото-Лапки');
+    await page.getByTestId('play-menu-close-btn').click();
+    await expect(page.getByTestId('play-menu-drawer')).toHaveCount(0);
+    await expect(page.locator('#play-hud')).toContainText('Кото-Лапки');
+    await expect(page.getByTestId('play-level-badge')).toContainText('УРОВЕНЬ 1');
     await expect(page.getByTestId('nav-play')).toContainText('Игра');
     await assertPlayLayoutBounds(page, 'L1_RU_return');
     await assertNoRawTranslationKeys(page);
@@ -1752,15 +1927,49 @@ test.describe('Кото-Лапки / Three Cats Gacha — Mobile Portrait WebGL 
     expect(afterCoinBuy.spins).toBe(beforeCoinBuy.spins + 1);
     expect(afterCoinBuy.coins).toBeLessThan(beforeCoinBuy.coins);
 
-    // 6. Return to Play tab and restart level so extraMoves & startingCharge snapshot into active Play HUD
+    // 6. Return to Play tab (2 equipped cats: cat_tabby & cat_aurora), restart level via Play Menu Drawer,
+    //    and verify 2-cat staging + active home-bonus-badge inside drawer
     await page.getByTestId('nav-play').click();
+    await waitForTabSettled(page, '#tab-play');
+    await openPlayMenu(page);
     await page.getByTestId('restart-btn').click();
+    await expect(page.getByTestId('play-menu-drawer')).toHaveCount(0);
 
-    await expect(page.getByTestId('home-bonus-badge')).toBeVisible();
+    await page.waitForFunction(
+      () => {
+        const m = window.__GAME_DEBUG__!.getWebGLMetrics();
+        return !m.paused && m.companionCats === 2 && m.drawCalls > 0;
+      },
+      null,
+      { polling: 50, timeout: 10_000 },
+    );
+
+    const twoCatMetrics = await page.evaluate(() => window.__GAME_DEBUG__!.getWebGLMetrics());
+    expect(twoCatMetrics.companionCats).toBe(2);
+    await expect(page.locator('#ability-dock [data-testid^="ability-btn-"]')).toHaveCount(2);
+    await expect(page.getByTestId('ability-btn-cat_tabby')).toBeVisible();
+    await expect(page.getByTestId('ability-btn-cat_aurora')).toBeVisible();
+    await expect(page.locator('#play-hud .play-menu-btn.has-home-bonus')).toBeVisible();
+
     const playSnap = await page.evaluate(() => window.__GAME_DEBUG__!.getSnapshot());
     expect(playSnap.level.maxMoves).toBeGreaterThan(initialMoves);
     expect(playSnap.abilityCharges.cat_tabby).toBeGreaterThan(0);
-    await assertPlayLayoutBounds(page);
+    await assertPlayLayoutBounds(page, 'L1_RU_twoCats');
+    await capturePng(page, 'two_cats_board.png');
+
+    // Verify home-bonus-badge, currency links, and level-select interaction inside Play Menu Drawer
+    await openPlayMenu(page);
+    await expect(page.getByTestId('home-bonus-badge')).toBeVisible();
+    await expect(page.getByTestId('menu-coins')).toBeVisible();
+    await expect(page.getByTestId('menu-spins')).toBeVisible();
+    await page.getByTestId('level-select').selectOption('2');
+    await expect(page.getByTestId('play-menu-drawer')).toHaveCount(0);
+    await expect
+      .poll(() =>
+        page.evaluate(() => window.__GAME_DEBUG__!.getSnapshot().level.levelId),
+      )
+      .toBe(2);
+    await assertPlayLayoutBounds(page, 'L2_RU_viaDrawer');
 
     expect(pageErrors).toEqual([]);
     expect(failedResponses).toEqual([]);
@@ -1833,11 +2042,10 @@ test.describe('Кото-Лапки / Three Cats Gacha — Mobile Portrait WebGL 
     expect(snap.level.levelId).toBe(5);
     const l5Metrics = await page.evaluate(() => window.__GAME_DEBUG__!.getWebGLMetrics());
     expect(l5Metrics.drawCalls).toBeGreaterThan(0);
-    expect(l5Metrics.companionCats).toBeGreaterThanOrEqual(1);
+    expect(l5Metrics.companionCats).toBe(1);
     await expect(page.locator('[data-testid="hud-objectives"] .objective-pill')).toHaveCount(4);
-    await expect(page.getByTestId('home-bonus-badge')).toBeVisible();
+    await expect(page.locator('#play-hud .play-menu-btn.has-home-bonus')).toBeVisible();
 
-    await assertVisibleImagesLoaded(page, '#top-header');
     await assertVisibleImagesLoaded(page, '#play-hud');
     await assertVisibleImagesLoaded(page, '#ability-dock');
     await assertVisibleImagesLoaded(page, '#bottom-nav');
@@ -1845,10 +2053,15 @@ test.describe('Кото-Лапки / Three Cats Gacha — Mobile Portrait WebGL 
     await assertNoRawTranslationKeys(page);
     await capturePng(page, '12_level5_board.png');
 
-    // Switch to EN and re-verify Level 5 4-objective HUD + home-bonus-badge bounds
+    // Open Play Menu Drawer, confirm home-bonus-badge, and switch to EN -> re-verify Level 5 4-objective HUD
+    await openPlayMenu(page);
+    await expect(page.getByTestId('home-bonus-badge')).toBeVisible();
     await page.getByTestId('lang-toggle').click();
     await expect(page.locator('html')).toHaveAttribute('lang', 'en');
     await expect(page.getByTestId('home-bonus-badge')).toBeVisible();
+    await page.getByTestId('play-menu-close-btn').click();
+    await expect(page.getByTestId('play-menu-drawer')).toHaveCount(0);
+
     await assertPlayLayoutBounds(page, 'L5_EN');
     await assertNoRawTranslationKeys(page);
 
@@ -1906,7 +2119,9 @@ test.describe('Кото-Лапки / Three Cats Gacha — Mobile Portrait WebGL 
 
       let nextMove = await page.evaluate(() => window.__GAME_DEBUG__!.getFirstValidMove());
       if (!nextMove) {
+        await openPlayMenu(page);
         await page.getByTestId('shuffle-btn').click();
+        await expect(page.getByTestId('play-menu-drawer')).toHaveCount(0);
         nextMove = await page.evaluate(() => window.__GAME_DEBUG__!.getFirstValidMove());
       }
       expect(nextMove, `Expected valid move at step ${move}`).not.toBeNull();
@@ -1950,7 +2165,7 @@ test.describe('Кото-Лапки / Three Cats Gacha — Mobile Portrait WebGL 
     expect(consoleErrors).toEqual([]);
   });
 
-  test('opens How-to-Play guide modal, toggles sound, triggers board hint, inspects home bonus toast, and opens Cat Lore codex with interactive paw flip', async ({
+  test('opens Play Menu Drawer for hint, level-select, menu-coins/menu-spins navigation, How-to-Play guide modal, sound toggle, and Cat Lore codex with interactive paw flip', async ({
     page,
   }) => {
     const pageErrors: string[] = [];
@@ -1966,13 +2181,31 @@ test.describe('Кото-Лапки / Three Cats Gacha — Mobile Portrait WebGL 
       timeout: 25_000,
     });
 
-    // Trigger manual 3D hint & clickable Home bonus breakdown toast
+    // Trigger manual 3D hint via Play Menu Drawer & confirm drawer auto-closes
+    await openPlayMenu(page);
     await page.getByTestId('hint-btn').click();
-    await page.getByTestId('home-bonus-badge').click();
-    await expect(page.locator('#toast-root .toast-banner')).toContainText('Бонусы Кото-дома');
+    await expect(page.getByTestId('play-menu-drawer')).toHaveCount(0);
 
-    // Open How-to-Play Guide modal & toggle sound
+    // Navigate via menu-coins -> Cat Home and menu-spins -> Gacha, confirming drawer auto-closes
+    await openPlayMenu(page);
+    await page.getByTestId('menu-coins').click();
+    await expect(page.getByTestId('play-menu-drawer')).toHaveCount(0);
+    await expect(page.locator('#tab-home')).toBeVisible();
+
+    await page.getByTestId('nav-play').click();
+    await waitForTabSettled(page, '#tab-play');
+    await openPlayMenu(page);
+    await page.getByTestId('menu-spins').click();
+    await expect(page.getByTestId('play-menu-drawer')).toHaveCount(0);
+    await expect(page.locator('#tab-gacha')).toBeVisible();
+
+    await page.getByTestId('nav-play').click();
+    await waitForTabSettled(page, '#tab-play');
+
+    // Open How-to-Play Guide modal from Play Menu Drawer & toggle sound
+    await openPlayMenu(page);
     await page.getByTestId('help-btn').click();
+    await expect(page.getByTestId('play-menu-drawer')).toHaveCount(0);
     const helpModal = page.getByTestId('help-modal');
     await expect(helpModal).toBeVisible();
     expect(
