@@ -1,10 +1,12 @@
 import { SimulatedYandexAdsAdapter } from './ads/simulatedYandexAdapter.ts';
+import { getCatAssets } from './assets/catAssets.ts';
 import { UI_ART_URLS } from './assets/uiAssets.ts';
 import { sfx } from './audio/sfx.ts';
 import { GAME_CONFIG } from './config.ts';
 import { findValidMoves } from './core/board.ts';
 import { createRng } from './core/rng.ts';
 import type { CellCoord, GameSnapshot, TileKind } from './core/types.ts';
+import { CAT_BY_ID } from './gacha/catalog.ts';
 import { t, type TranslationKey } from './i18n/index.ts';
 import {
   BoardScene3D,
@@ -80,6 +82,11 @@ appRoot.innerHTML = `
       <section id="tab-play" class="tab-panel tab-play" style="--play-attic-bg: url('${UI_ART_URLS.playAtticBg}')">
         <div id="play-hud" class="play-hud"></div>
         <div class="board-stage">
+          <div id="attic-motes-layer" class="ambient-motes-layer" aria-hidden="true">
+            <span class="mote m1"></span><span class="mote m2"></span><span class="mote m3"></span><span class="mote m4"></span>
+            <span class="mote m5"></span><span class="mote m6"></span><span class="mote m7"></span><span class="mote m8"></span>
+          </div>
+          <div id="companion-cats-layer" class="companion-cats-layer" aria-hidden="true"></div>
           <div id="board-canvas-host" class="board-canvas-host"></div>
           <div id="energy-trails-layer" class="energy-trails-layer" aria-hidden="true"></div>
         </div>
@@ -127,6 +134,7 @@ appRoot.innerHTML = `
 const topHeaderEl = appRoot.querySelector<HTMLElement>('#top-header')!;
 const tabPlayEl = appRoot.querySelector<HTMLElement>('#tab-play')!;
 const playHudEl = appRoot.querySelector<HTMLElement>('#play-hud')!;
+const companionCatsLayerEl = appRoot.querySelector<HTMLElement>('#companion-cats-layer')!;
 const boardCanvasHostEl = appRoot.querySelector<HTMLElement>('#board-canvas-host')!;
 const energyTrailsLayerEl = appRoot.querySelector<HTMLElement>('#energy-trails-layer')!;
 const abilityDockEl = appRoot.querySelector<HTMLElement>('#ability-dock')!;
@@ -333,12 +341,65 @@ let gachaDisplayMode: GachaDisplayMode = 'machine';
 let isMachineAnimating = false;
 let machineAnimTimerId: number | null = null;
 
+let lastCompanionSignature = '';
+let companionCheerTimerId: number | null = null;
+
+function renderCompanionCats(state: GameSnapshot): void {
+  const activeIds = state.equippedCatIds
+    .filter((id) => Boolean(id && CAT_BY_ID.has(id) && state.collection[id]))
+    .slice(0, 2);
+  const sig = activeIds.join('|');
+  if (sig === lastCompanionSignature) return;
+  lastCompanionSignature = sig;
+
+  if (activeIds.length === 0) {
+    companionCatsLayerEl.innerHTML = '';
+    return;
+  }
+
+  companionCatsLayerEl.innerHTML = activeIds
+    .map((catId, idx) => {
+      const cat = CAT_BY_ID.get(catId)!;
+      const assets = getCatAssets(cat);
+      const posClass =
+        activeIds.length === 1
+          ? 'companion-cat--center'
+          : idx === 0
+            ? 'companion-cat--left'
+            : 'companion-cat--right';
+      return `
+        <div class="companion-cat ${posClass}" data-cat-id="${catId}">
+          <span class="companion-cat-aura companion-cat-aura--${cat.element}"></span>
+          <img class="companion-cat-img" src="${assets.characterUrl}" alt="" />
+        </div>
+      `;
+    })
+    .join('');
+}
+
+function cheerCompanionCats(): void {
+  const cats = companionCatsLayerEl.querySelectorAll<HTMLElement>('.companion-cat');
+  cats.forEach((el) => {
+    el.classList.remove('is-cheering');
+    void el.offsetWidth;
+    el.classList.add('is-cheering');
+  });
+  if (companionCheerTimerId !== null) {
+    window.clearTimeout(companionCheerTimerId);
+  }
+  companionCheerTimerId = window.setTimeout(() => {
+    companionCheerTimerId = null;
+    companionCatsLayerEl
+      .querySelectorAll<HTMLElement>('.companion-cat')
+      .forEach((el) => el.classList.remove('is-cheering'));
+  }, 750);
+}
+
 function spawnMatchEnergyTrails(steps: NonNullable<GameSnapshot['lastSwapResult']>['steps']): void {
   const stageRect = energyTrailsLayerEl.getBoundingClientRect();
   if (stageRect.width <= 0 || stageRect.height <= 0) return;
 
-  const targetX = stageRect.width * 0.5;
-  const targetY = -12;
+  const companionNodes = companionCatsLayerEl.querySelectorAll<HTMLElement>('.companion-cat');
   const maxOrbs = 6;
   let emitted = 0;
 
@@ -347,6 +408,15 @@ function spawnMatchEnergyTrails(steps: NonNullable<GameSnapshot['lastSwapResult'
       if (emitted >= maxOrbs) return;
       const cellRect = boardScene.getTileScreenRect(cleared.coord.row, cleared.coord.col);
       if (!cellRect) continue;
+
+      let targetX = stageRect.width * 0.5;
+      let targetY = 18;
+      if (companionNodes.length > 0) {
+        const chosen = companionNodes[emitted % companionNodes.length].getBoundingClientRect();
+        targetX = chosen.left + chosen.width * 0.5 - stageRect.left;
+        targetY = chosen.top + chosen.height * 0.55 - stageRect.top;
+      }
+
       emitted++;
 
       const startX = cellRect.x + cellRect.width * 0.5 - stageRect.left;
@@ -592,11 +662,13 @@ function render(state: GameSnapshot): void {
       const totalCleared = steps.reduce((acc, s) => acc + s.clearedCount, 0);
       sfx.playMatch(steps.length, totalCleared);
       spawnMatchEnergyTrails(steps);
+      cheerCompanionCats();
     }
     scheduleIdleHint();
   }
 
   boardScene.setSelected(state.selected);
+  renderCompanionCats(state);
 
   // Render UI sub-containers
   renderTopHeader(topHeaderEl, state, {

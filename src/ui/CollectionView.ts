@@ -366,6 +366,11 @@ export function renderCollectionView(
           </div>
 
           <div class="cozy-hero-cat-wrap">
+            <span class="cozy-hero-sparkles" aria-hidden="true">
+              <span class="hero-sparkle s1"></span>
+              <span class="hero-sparkle s2"></span>
+              <span class="hero-sparkle s3"></span>
+            </span>
             <span class="cozy-hero-contact-shadow" aria-hidden="true"></span>
             <img
               class="cozy-hero-cat-img ${heroIsOwned ? '' : 'is-locked-silhouette'}"
