@@ -137,6 +137,8 @@ function createActorInstance(params: {
   modelGroup: THREE.Group;
   clips: THREE.AnimationClip[];
   ownsResources: boolean;
+  ownsGeometry?: boolean;
+  ownsMaterials?: boolean;
   shadowDisc: THREE.Mesh | null;
   tintableMaterials?: THREE.MeshStandardMaterial[];
   initialClip?: string;
@@ -149,6 +151,8 @@ function createActorInstance(params: {
     modelGroup,
     clips,
     ownsResources,
+    ownsGeometry = ownsResources,
+    ownsMaterials = ownsResources,
     shadowDisc,
     tintableMaterials,
     initialClip,
@@ -276,21 +280,28 @@ function createActorInstance(params: {
         }
       }
 
-      if (ownsResources) {
+      if (ownsGeometry || ownsMaterials) {
         const disposedGeos = new Set<THREE.BufferGeometry>();
         const disposedMats = new Set<THREE.Material>();
         modelGroup.traverse((node) => {
           if (!(node as THREE.Mesh).isMesh) return;
           const mesh = node as THREE.Mesh;
-          if (!mesh.userData.sharedGeometry && mesh.geometry && !disposedGeos.has(mesh.geometry)) {
+          if (
+            ownsGeometry &&
+            !mesh.userData.sharedGeometry &&
+            mesh.geometry &&
+            !disposedGeos.has(mesh.geometry)
+          ) {
             mesh.geometry.dispose();
             disposedGeos.add(mesh.geometry);
           }
-          const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-          for (const mat of mats) {
-            if (mat && !disposedMats.has(mat)) {
-              mat.dispose();
-              disposedMats.add(mat);
+          if (ownsMaterials) {
+            const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+            for (const mat of mats) {
+              if (mat && !disposedMats.has(mat)) {
+                mat.dispose();
+                disposedMats.add(mat);
+              }
             }
           }
         });
@@ -344,6 +355,11 @@ export async function trySpawnActor3D(
       const mesh = node as THREE.Mesh;
       mesh.castShadow = true;
       mesh.receiveShadow = true;
+      if (Array.isArray(mesh.material)) {
+        mesh.material = mesh.material.map((m) => (m ? m.clone() : m));
+      } else if (mesh.material) {
+        mesh.material = mesh.material.clone();
+      }
     }
   });
   modelGroup.add(clonedScene);
@@ -366,6 +382,8 @@ export async function trySpawnActor3D(
     modelGroup,
     clips: loaded.animations,
     ownsResources: false,
+    ownsGeometry: false,
+    ownsMaterials: true,
     shadowDisc,
     initialClip: options.initialClip,
     lockedFrost: options.lockedFrost,

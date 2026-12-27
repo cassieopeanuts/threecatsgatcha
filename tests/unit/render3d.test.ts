@@ -226,6 +226,156 @@ describe('Model Registry completeness & hot-swap contract', () => {
     expect(isUsingPlaceholder3D(targetId)).toBe(false);
     expect(getModelDescriptor(targetId)?.glbUrl).toBe('./models/custom.glb');
   });
+
+  it('hot-swaps a valid GLB via registerGlbModel, grounds/scales, preserves position.y, keeps shared geometry intact on dispose, and isolates per-clone materials', async () => {
+    const targetId = 'cat_tabby';
+    const original = getModelDescriptor(targetId)!;
+    savedDescriptors.set(targetId, { ...original });
+
+    // Minimal valid GLB with off-center box [2..4] x [1..5] x [-3..-1] (height = 4.0)
+    const positions = new Float32Array([
+      2, 1, -3, 4, 1, -3, 4, 5, -3, 2, 5, -3,
+      2, 1, -1, 4, 1, -1, 4, 5, -1, 2, 5, -1,
+    ]);
+    const indices = new Uint16Array([
+      0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7,
+      0, 4, 7, 0, 7, 3, 1, 2, 6, 1, 6, 5,
+      3, 7, 6, 3, 6, 2, 0, 1, 5, 0, 5, 4,
+    ]);
+    const posByteLen = positions.byteLength;
+    const idxByteLen = indices.byteLength;
+    const totalBinPadded = Math.ceil((posByteLen + idxByteLen) / 4) * 4;
+    const binBuf = new Uint8Array(totalBinPadded);
+    binBuf.set(new Uint8Array(positions.buffer), 0);
+    binBuf.set(new Uint8Array(indices.buffer), posByteLen);
+
+    const gltfJson = {
+      asset: { version: '2.0' },
+      scene: 0,
+      scenes: [{ nodes: [0] }],
+      nodes: [{ name: 'BoxNode', mesh: 0 }],
+      meshes: [{ primitives: [{ attributes: { POSITION: 0 }, indices: 1, material: 0 }] }],
+      materials: [{ pbrMetallicRoughness: { baseColorFactor: [0.8, 0.6, 0.4, 1.0], roughnessFactor: 0.4 } }],
+      buffers: [{ byteLength: totalBinPadded }],
+      bufferViews: [
+        { buffer: 0, byteOffset: 0, byteLength: posByteLen, target: 34962 },
+        { buffer: 0, byteOffset: posByteLen, byteLength: idxByteLen, target: 34963 },
+      ],
+      accessors: [
+        { bufferView: 0, componentType: 5126, count: 8, type: 'VEC3', min: [2, 1, -3], max: [4, 5, -1] },
+        { bufferView: 1, componentType: 5123, count: 36, type: 'SCALAR' },
+      ],
+    };
+    const jsonBytes = new TextEncoder().encode(JSON.stringify(gltfJson));
+    const jsonPaddedLen = Math.ceil(jsonBytes.length / 4) * 4;
+    const totalLen = 12 + 8 + jsonPaddedLen + 8 + totalBinPadded;
+    const glbBuffer = new ArrayBuffer(totalLen);
+    const view = new DataView(glbBuffer);
+    const u8 = new Uint8Array(glbBuffer);
+    view.setUint32(0, 0x46546c67, true);
+    view.setUint32(4, 2, true);
+    view.setUint32(8, totalLen, true);
+    view.setUint32(12, jsonPaddedLen, true);
+    view.setUint32(16, 0x4e4f534a, true);
+    u8.set(jsonBytes, 20);
+    for (let i = jsonBytes.length; i < jsonPaddedLen; i++) u8[20 + i] = 0x20;
+    const binOff = 20 + jsonPaddedLen;
+    view.setUint32(binOff, totalBinPadded, true);
+    view.setUint32(binOff + 4, 0x004e4942, true);
+    u8.set(binBuf, binOff + 8);
+
+    const origFetch = globalThis.fetch;
+    const origProgressEvent = (globalThis as Record<string, unknown>).ProgressEvent;
+    if (typeof origProgressEvent === 'undefined') {
+      (globalThis as Record<string, unknown>).ProgressEvent = class ProgressEvent extends Event {
+        public readonly lengthComputable: boolean;
+        public readonly loaded: number;
+        public readonly total: number;
+        constructor(type: string, init?: { lengthComputable?: boolean; loaded?: number; total?: number }) {
+          super(type);
+          this.lengthComputable = Boolean(init?.lengthComputable);
+          this.loaded = init?.loaded ?? 0;
+          this.total = init?.total ?? 0;
+        }
+      };
+    }
+
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input instanceof Request ? input.url : input.toString();
+      if (url.includes('unit_probe_cat.glb')) {
+        return new Response(glbBuffer.slice(0), {
+          status: 200,
+          headers: { 'Content-Type': 'model/gltf-binary' },
+        });
+      }
+      return origFetch(input);
+    }) as typeof fetch;
+
+    const actorsToClean: AnimatedActor3D[] = [];
+    try {
+      registerGlbModel(targetId, 'https://mock.local/unit_probe_cat.glb');
+      const glbA = await spawnActor3D(targetId, new THREE.Vector3(1.2, 3.98, -0.22));
+      const glbB = await spawnActor3D(targetId, new THREE.Vector3(-0.5, 2.0, 0.3));
+      actorsToClean.push(glbA, glbB);
+
+      expect(glbA.source).toBe('glb');
+      expect(glbA.root.position.y).toBeCloseTo(3.98, 5);
+
+      const relBox = getRelativeBoundingBox(glbA);
+      const size = new THREE.Vector3();
+      const center = new THREE.Vector3();
+      relBox.getSize(size);
+      relBox.getCenter(center);
+      expect(Math.abs(size.y - 1.15)).toBeLessThan(0.02);
+      expect(Math.abs(relBox.min.y)).toBeLessThan(0.02);
+      expect(Math.abs(center.x)).toBeLessThan(0.02);
+      expect(Math.abs(center.z)).toBeLessThan(0.02);
+
+      // Disposing glbA must not dispose shared gltfCache geometry on glbB
+      let geoB: THREE.BufferGeometry | null = null;
+      glbB.modelGroup.traverse((n) => {
+        if ((n as THREE.Mesh).isMesh && !geoB) geoB = (n as THREE.Mesh).geometry;
+      });
+      let geoDisposed = false;
+      geoB!.addEventListener('dispose', () => {
+        geoDisposed = true;
+      });
+      glbA.dispose();
+      expect(geoDisposed).toBe(false);
+
+      // Regression: setLockedFrost(true) or setTint() on one GLB clone must not mutate another clone's material
+      const glbFrosted = await spawnActor3D(targetId, new THREE.Vector3(), { lockedFrost: true });
+      const glbUnlocked = await spawnActor3D(targetId, new THREE.Vector3(), { lockedFrost: false });
+      actorsToClean.push(glbFrosted, glbUnlocked);
+
+      let matFrosted: THREE.MeshStandardMaterial | null = null;
+      let matUnlocked: THREE.MeshStandardMaterial | null = null;
+      glbFrosted.modelGroup.traverse((n) => {
+        if ((n as THREE.Mesh).isMesh && !matFrosted) {
+          matFrosted = (n as THREE.Mesh).material as THREE.MeshStandardMaterial;
+        }
+      });
+      glbUnlocked.modelGroup.traverse((n) => {
+        if ((n as THREE.Mesh).isMesh && !matUnlocked) {
+          matUnlocked = (n as THREE.Mesh).material as THREE.MeshStandardMaterial;
+        }
+      });
+      expect(matFrosted).not.toBeNull();
+      expect(matUnlocked).not.toBeNull();
+      expect(matFrosted).not.toBe(matUnlocked);
+      expect(matUnlocked!.roughness).toBeCloseTo(0.4, 2);
+    } finally {
+      while (actorsToClean.length > 0) {
+        actorsToClean.pop()?.dispose();
+      }
+      globalThis.fetch = origFetch;
+      if (origProgressEvent === undefined) {
+        delete (globalThis as Record<string, unknown>).ProgressEvent;
+      } else {
+        (globalThis as Record<string, unknown>).ProgressEvent = origProgressEvent;
+      }
+    }
+  });
 });
 
 describe('Procedural actor spawning, grounding, animations & disposal', () => {

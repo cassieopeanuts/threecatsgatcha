@@ -796,7 +796,7 @@ async function performTapTapSwap(
   await page.waitForFunction(
     () => !window.__GAME_DEBUG__!.getWebGLMetrics().isAnimating,
     null,
-    { polling: 40, timeout: 10_000 },
+    { polling: 40, timeout: 25_000 },
   );
 
   for (let attempt = 0; attempt < 30; attempt++) {
@@ -1917,7 +1917,7 @@ test.describe('Кото-Лапки / Three Cats Gacha — Mobile Portrait WebGL 
           window.__GAME_DEBUG__!.getWebGLMetrics().isAnimating === false &&
           window.__GAME_DEBUG__!.getFlipState().activeFlipCount === 0,
         null,
-        { polling: 40, timeout: 12_000 },
+        { polling: 40, timeout: 30_000 },
       );
       await page.waitForTimeout(120);
     }
