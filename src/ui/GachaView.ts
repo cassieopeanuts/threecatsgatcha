@@ -1,6 +1,5 @@
 import { getCatAssets, PAW_ASSET_URLS } from '../assets/catAssets.ts';
 import { HOME_BG_URLS, HOME_ITEM_URLS } from '../assets/homeAssets.ts';
-import { UI_ART_URLS } from '../assets/uiAssets.ts';
 import { GAME_CONFIG } from '../config.ts';
 import type {
   CatalogItemKind,
@@ -169,22 +168,27 @@ export function renderGachaMachineStage(
   state: GameSnapshot,
   isAnimating: boolean,
   onPullLever: () => void,
+  crankPos?: { xPct: number; yPct: number },
 ): void {
   const { locale } = state;
   const lastRarity = state.lastPulls[0]?.rarity ?? 'common';
   const canLeverPull = !isAnimating && state.spins >= GAME_CONFIG.gacha.singlePullCostSpins;
+  const leverStyle = crankPos
+    ? `style="left: ${crankPos.xPct.toFixed(1)}%; top: ${crankPos.yPct.toFixed(1)}%;"`
+    : '';
 
   host.innerHTML = `
     <div
       class="gacha-machine-stage ${isAnimating ? 'is-animating' : ''}"
       data-testid="gacha-machine-stage"
-      style="background-image: url('${UI_ART_URLS.gachaMachineRoomBg}')"
     >
+      <div class="gacha-3d-canvas-slot" data-testid="gacha-3d-canvas-slot"></div>
       ${renderCozyRibbonBanner(t(locale, 'nav.gacha'), 'gacha')}
 
       <button
         type="button"
         class="gacha-lever-hotspot ${canLeverPull ? 'is-ready' : ''}"
+        ${leverStyle}
         data-testid="gacha-lever-btn"
         aria-label="${escapeHtml(t(locale, 'gacha.pullLeverHint'))}"
         title="${escapeHtml(t(locale, 'gacha.pullLeverHint'))}"
@@ -197,9 +201,6 @@ export function renderGachaMachineStage(
         isAnimating
           ? `
             <div class="gacha-capsule-fx gacha-capsule-fx--${lastRarity}" aria-live="polite">
-              <div class="gacha-dropping-capsule">
-                <img src="${PAW_ASSET_URLS[state.lastPulls[0]?.cat?.element ?? 'berry'].front}" alt="" width="34" height="34" />
-              </div>
               <div class="gacha-capsule-caption">${escapeHtml(t(locale, 'gacha.capsuleOpening'))}</div>
             </div>
           `
@@ -345,6 +346,7 @@ export function renderGachaView(
   isSpinning: boolean,
   actions: GachaViewActions,
   mode: GachaDisplayMode = 'wheel',
+  crankPos?: { xPct: number; yPct: number },
 ): void {
   const { locale } = state;
   const cost1 = GAME_CONFIG.gacha.singlePullCostSpins;
@@ -374,6 +376,7 @@ export function renderGachaView(
         state,
         isSpinning,
         () => actions.onLeverPull?.(),
+        crankPos,
       );
     }
   }

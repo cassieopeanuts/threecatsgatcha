@@ -2725,20 +2725,31 @@ button {
   border-radius: 16px;
   overflow: hidden;
   border: 2px solid var(--surface-border);
-  background: #ffe8d9;
+  background: radial-gradient(circle at 50% 25%, #fff5e5 0%, #f3d9bc 65%, #e3be98 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 250, 238, 0.75);
 }
 
-.home-stage-bg {
+.home-3d-canvas-slot,
+.gacha-3d-canvas-slot,
+.collection-hero-3d-slot {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
-  object-fit: cover;
-  display: block;
+  z-index: 1;
 }
 
-.home-stage-slots,
+.home-stage-slots {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  pointer-events: none;
+}
+
 .home-stage-cats {
   position: absolute;
   inset: 0;
+  z-index: 12;
   pointer-events: none;
 }
 
@@ -2757,13 +2768,13 @@ button {
 }
 
 .home-room-slot.is-empty {
-  width: 44px;
-  height: 44px;
+  width: 38px;
+  height: 38px;
 }
 
 .home-slot-empty-ring {
-  width: 38px;
-  height: 38px;
+  width: 36px;
+  height: 36px;
   border-radius: 999px;
   background: rgba(255, 252, 248, 0.78);
   border: 2px dashed #c89d90;
@@ -2771,7 +2782,7 @@ button {
   align-items: center;
   justify-content: center;
   gap: 1px;
-  font-size: 0.76rem;
+  font-size: 0.7rem;
   font-weight: 900;
   color: #5c3a4c;
   box-shadow: 0 3px 8px rgba(58, 37, 65, 0.16);
@@ -2785,34 +2796,45 @@ button {
 }
 
 .home-room-slot.is-occupied {
-  width: 72px;
-  height: 72px;
+  width: 58px;
+  height: 42px;
 }
 
-.home-slot-item-img {
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-  object-position: bottom center;
-  filter: drop-shadow(0 4px 6px rgba(58, 37, 65, 0.25));
+.home-slot-occupied-ring {
+  position: absolute;
+  inset: 0;
+  border-radius: 16px;
+  border: 0;
+  background: transparent;
+  transition: background 140ms ease, box-shadow 140ms ease;
 }
 
-.home-room-slot.is-selected .home-slot-item-img {
-  filter:
-    drop-shadow(0 0 6px rgba(255, 213, 79, 0.95))
-    drop-shadow(0 4px 6px rgba(58, 37, 65, 0.25));
+.home-room-slot.is-occupied:hover .home-slot-occupied-ring,
+.home-room-slot.is-occupied:focus-visible .home-slot-occupied-ring {
+  background: radial-gradient(circle, rgba(255, 240, 190, 0.22) 0%, transparent 72%);
+  box-shadow: inset 0 0 0 2px rgba(255, 224, 150, 0.55);
+}
+
+.home-room-slot.is-occupied.is-selected .home-slot-occupied-ring {
+  background: radial-gradient(circle, rgba(255, 232, 148, 0.20) 0%, transparent 72%);
+  box-shadow:
+    inset 0 0 0 2px rgba(255, 214, 102, 0.72),
+    0 0 14px rgba(245, 184, 46, 0.38);
 }
 
 .home-slot-tier-chip {
   position: absolute;
   bottom: 2px;
   right: 2px;
+  z-index: 2;
   padding: 1px 5px;
   border-radius: 999px;
-  background: rgba(58, 37, 65, 0.84);
+  background: rgba(58, 37, 65, 0.86);
+  border: 1px solid rgba(255, 226, 112, 0.5);
   color: #ffe270;
-  font-size: 0.58rem;
+  font-size: 0.56rem;
   font-weight: 900;
+  line-height: 1.1;
 }
 
 .home-room-cat {
@@ -2827,41 +2849,27 @@ button {
   pointer-events: auto;
 }
 
+.home-cat-hitbox-ring {
+  position: absolute;
+  inset: 2px;
+  border-radius: 999px;
+  border: 1.5px solid transparent;
+  transition: border-color 140ms ease, background 140ms ease, box-shadow 140ms ease;
+}
+
+.home-room-cat:hover .home-cat-hitbox-ring,
+.home-room-cat:focus-visible .home-cat-hitbox-ring {
+  border-color: rgba(255, 182, 206, 0.72);
+  background: radial-gradient(circle, rgba(255, 214, 228, 0.18) 0%, transparent 72%);
+}
+
+.home-room-cat.is-petted .home-cat-hitbox-ring {
+  border-color: rgba(255, 142, 178, 0.9);
+  box-shadow: 0 0 12px rgba(255, 130, 170, 0.45);
+}
+
 .home-room-cat.is-petted {
   animation: catHop 560ms cubic-bezier(0.22, 1, 0.36, 1);
-}
-
-.home-cat-patrol-wrap {
-  position: relative;
-  width: 100%;
-  height: 100%;
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-  animation: homeCatPatrol var(--patrol-dur, 4.6s) ease-in-out var(--patrol-delay, 0s) infinite;
-}
-
-.home-room-cat-img {
-  width: 44px;
-  height: 56px;
-  object-fit: contain;
-  object-position: bottom center;
-  position: relative;
-  z-index: 2;
-  filter: drop-shadow(0 3px 4px rgba(58, 37, 65, 0.24));
-  animation: homeCatBob var(--bob-dur, 2.2s) ease-in-out var(--patrol-delay, 0s) infinite;
-}
-
-.home-room-cat-shadow {
-  position: absolute;
-  bottom: 1px;
-  left: 50%;
-  transform: translateX(-50%);
-  width: 30px;
-  height: 7px;
-  border-radius: 50%;
-  background: rgba(58, 37, 65, 0.22);
-  z-index: 1;
 }
 
 .pet-heart {
@@ -3936,12 +3944,11 @@ button {
   overflow: hidden;
   border: 3px solid #c58f5f;
   box-shadow:
+    inset 0 1px 0 rgba(255, 250, 236, 0.72),
     0 6px 0 #945f34,
     0 14px 26px rgba(74, 43, 29, 0.24);
-  background-color: #f3dcc2;
-  background-size: cover;
-  background-position: center 42%;
-  background-repeat: no-repeat;
+  background:
+    radial-gradient(circle at 50% 24%, rgba(255, 249, 232, 0.92) 0%, rgba(247, 224, 194, 0.85) 56%, rgba(228, 190, 150, 0.95) 100%);
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -3949,21 +3956,8 @@ button {
   padding: 18px 10px 10px;
 }
 
-.gacha-machine-stage.is-animating {
-  animation: machineJiggle 220ms ease-in-out infinite;
-}
-
-@keyframes machineJiggle {
-  0%,
-  100% {
-    transform: translateY(0) rotate(0deg);
-  }
-  25% {
-    transform: translateY(-2px) rotate(-0.6deg);
-  }
-  75% {
-    transform: translateY(1px) rotate(0.6deg);
-  }
+.gacha-machine-stage .cozy-svg-banner {
+  z-index: 6;
 }
 
 .gacha-lever-hotspot {
@@ -3972,11 +3966,12 @@ button {
   top: 58%;
   width: 11%;
   height: 15%;
+  transform: translate(-50%, -50%);
   border-radius: 999px;
   border: 2.5px dashed transparent;
   background: transparent;
   cursor: pointer;
-  z-index: 4;
+  z-index: 7;
   transition: background 140ms ease, border-color 140ms ease, transform 120ms ease;
 }
 
@@ -3987,7 +3982,7 @@ button {
 }
 
 .gacha-lever-hotspot:active {
-  transform: scale(0.92) translateY(4px);
+  transform: translate(-50%, -50%) scale(0.92) translateY(3px);
 }
 
 @keyframes leverPulse {
@@ -4019,41 +4014,27 @@ button {
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
-  gap: 10px;
-  background: radial-gradient(circle, rgba(255, 240, 204, 0.55) 0%, rgba(74, 43, 29, 0.28) 100%);
-  z-index: 5;
-}
-
-.gacha-dropping-capsule {
-  width: 78px;
-  height: 78px;
-  border-radius: 999px;
-  background:
-    linear-gradient(180deg, rgba(255, 255, 255, 0.92) 0%, rgba(255, 224, 236, 0.92) 50%, rgba(255, 168, 200, 0.95) 50%, rgba(255, 214, 153, 0.95) 100%);
-  border: 3px solid #ffffff;
-  box-shadow:
-    0 10px 24px rgba(74, 43, 29, 0.35),
-    0 0 28px rgba(255, 220, 120, 0.9);
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  animation: capsuleDropBounce 620ms cubic-bezier(0.22, 1.35, 0.36, 1) forwards;
-}
-
-.gacha-capsule-fx--ssr .gacha-dropping-capsule {
-  box-shadow:
-    0 10px 24px rgba(74, 43, 29, 0.35),
-    0 0 38px rgba(255, 205, 50, 1);
+  justify-content: flex-end;
+  padding-bottom: 14px;
+  pointer-events: none;
+  background: linear-gradient(180deg, transparent 62%, rgba(74, 43, 29, 0.22) 100%);
+  z-index: 8;
 }
 
 .gacha-capsule-caption {
   padding: 6px 14px;
   border-radius: 999px;
-  background: rgba(74, 43, 29, 0.82);
+  background: rgba(74, 43, 29, 0.86);
+  border: 1.5px solid rgba(255, 228, 168, 0.72);
   color: #fff3cf;
   font-size: 0.78rem;
   font-weight: 900;
+  box-shadow: 0 4px 12px rgba(42, 20, 10, 0.28);
+}
+
+.gacha-capsule-fx--ssr .gacha-capsule-caption {
+  border-color: #ffd24a;
+  box-shadow: 0 0 18px rgba(255, 210, 74, 0.72);
 }
 
 @keyframes capsuleDropBounce {
@@ -4342,29 +4323,18 @@ button {
   aspect-ratio: 4 / 3;
   border-radius: 15px;
   overflow: hidden;
-  background-color: #f3dcc2;
-  background-size: cover;
-  background-position: center bottom;
+  background: radial-gradient(circle at 50% 35%, #fff7ea 0%, #f1d9be 68%, #e2bf9b 100%);
   border: 1.5px solid #cc996b;
+  box-shadow: inset 0 1px 0 rgba(255, 250, 238, 0.75);
+  touch-action: pan-y;
   display: flex;
   align-items: flex-end;
   justify-content: center;
 }
 
-.cozy-hero-cat-img {
-  position: relative;
-  z-index: 2;
-  height: 76%;
-  max-width: 64%;
-  margin-bottom: 11%;
-  object-fit: contain;
-  object-position: bottom center;
-  filter: drop-shadow(0 8px 12px rgba(74, 43, 29, 0.28));
-  transition: transform 220ms ease;
-}
-
-.cozy-hero-cat-img.is-locked-silhouette {
-  filter: brightness(0.68) saturate(0.45) drop-shadow(0 6px 10px rgba(74, 43, 29, 0.24));
+.collection-hero-3d-slot,
+.collection-hero-3d-slot canvas {
+  touch-action: pan-y;
 }
 
 .cozy-hero-top-left,
@@ -4372,7 +4342,7 @@ button {
 .cozy-hero-bottom-left,
 .cozy-hero-bottom-right {
   position: absolute;
-  z-index: 4;
+  z-index: 5;
   display: flex;
   flex-direction: column;
   gap: 3px;

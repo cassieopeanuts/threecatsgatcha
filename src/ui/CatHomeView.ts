@@ -1,5 +1,5 @@
 import { getCatAssets } from '../assets/catAssets.ts';
-import { HOME_BG_URLS, HOME_ITEM_URLS } from '../assets/homeAssets.ts';
+import { HOME_ITEM_URLS } from '../assets/homeAssets.ts';
 import { GAME_CONFIG } from '../config.ts';
 import type {
   GameSnapshot,
@@ -24,6 +24,7 @@ import {
   ROOM_SLOTS,
 } from '../home/room.ts';
 import { t, type Locale, type TranslationKey } from '../i18n/index.ts';
+import type { CatHomeProjectedOverlays } from '../render3d/CatHomeScene3D.ts';
 import { icon, renderCozyRibbonBanner } from './icons.ts';
 
 export interface CatHomeViewActions {
@@ -34,6 +35,7 @@ export interface CatHomeViewActions {
   onSetResidentCats: (catIds: string[]) => void;
   onPetCat: (catId: string) => void;
   onGoToGacha: () => void;
+  onViewRendered?: () => void;
 }
 
 type TrayFilter = 'all' | RoomSlotCategory;
@@ -46,9 +48,9 @@ const RARITY_SYMBOLS: Record<Rarity, string> = {
 };
 
 const SLOT_CATEGORY_ICON: Record<RoomSlotCategory, string> = {
-  furniture: icon('furniture', 16),
-  scratcher: icon('scratcher', 16),
-  toy: icon('toy', 16),
+  furniture: icon('furniture', 14),
+  scratcher: icon('scratcher', 14),
+  toy: icon('toy', 14),
 };
 
 function escapeHtml(value: string): string {
@@ -138,8 +140,6 @@ export class CatHomeViewController {
       container.querySelector<HTMLElement>('[data-testid="home-residents-bar"]')
         ?.scrollLeft ?? 0;
 
-    const equippedBgUrl = HOME_BG_URLS[state.equippedHomeId] ?? '';
-
     // 1. Home Switcher Bar
     const homePillsHtml = HOME_CATALOG.map((home) => {
       const owned = state.unlockedHomes[home.id];
@@ -197,12 +197,9 @@ export class CatHomeViewController {
             style="${styleAttr}"
             data-testid="home-slot-${slot.id}"
             aria-label="${escapeHtml(t(locale, slot.labelKey))}: ${escapeHtml(t(locale, itemDef.nameKey))}"
+            title="${escapeHtml(t(locale, itemDef.nameKey))}"
           >
-            <img
-              class="home-slot-item-img"
-              src="${HOME_ITEM_URLS[itemDef.id] ?? ''}"
-              alt="${escapeHtml(t(locale, itemDef.nameKey))}"
-            />
+            <span class="home-slot-occupied-ring" aria-hidden="true"></span>
             <span class="home-slot-tier-chip">T${ownedItem.tier}</span>
           </button>
         `;
@@ -234,28 +231,17 @@ export class CatHomeViewController {
         const cat = CAT_BY_ID.get(catId);
         if (!cat) return '';
         const wp = CAT_ROAM_WAYPOINTS[index % CAT_ROAM_WAYPOINTS.length];
-        const assets = getCatAssets(cat);
-        const patrolDelay = `${-(index * 1.15).toFixed(2)}s`;
-        const patrolDur = `${(4.2 + (index % 3) * 0.8).toFixed(1)}s`;
-        const bobDur = `${(2.1 + (index % 2) * 0.5).toFixed(1)}s`;
 
         return `
           <button
             type="button"
             class="home-room-cat"
             data-testid="home-room-cat-${cat.id}"
-            style="left: ${wp.xPct}%; top: ${wp.yPct}%; z-index: ${wp.zIndex}; --cat-scale: ${wp.scale}; --patrol-dur: ${patrolDur}; --patrol-delay: ${patrolDelay}; --bob-dur: ${bobDur};"
+            style="left: ${wp.xPct}%; top: ${wp.yPct}%; z-index: ${wp.zIndex}; --cat-scale: ${wp.scale};"
             title="${escapeHtml(t(locale, cat.nameKey))}"
             aria-label="${escapeHtml(t(locale, cat.nameKey))}"
           >
-            <span class="home-cat-patrol-wrap">
-              <img
-                class="home-room-cat-img"
-                src="${assets.characterUrl}"
-                alt="${escapeHtml(t(locale, cat.nameKey))}"
-              />
-              <span class="home-room-cat-shadow" aria-hidden="true"></span>
-            </span>
+            <span class="home-cat-hitbox-ring" aria-hidden="true"></span>
           </button>
         `;
       })
@@ -504,11 +490,7 @@ export class CatHomeViewController {
 
         <section class="home-stage-card cozy-wood-frame">
           <div class="home-stage-frame" data-testid="cat-home-stage">
-            <img
-              class="home-stage-bg"
-              src="${equippedBgUrl}"
-              alt="${escapeHtml(t(locale, 'home.title'))}"
-            />
+            <div class="home-3d-canvas-slot" data-testid="home-3d-canvas-slot"></div>
             <div class="home-stage-slots">
               ${roomSlotsHtml}
             </div>
@@ -753,5 +735,40 @@ export class CatHomeViewController {
     container
       .querySelector<HTMLButtonElement>('[data-testid="home-goto-gacha-btn"]')
       ?.addEventListener('click', actions.onGoToGacha);
+
+    actions.onViewRendered?.();
+  }
+
+  public applyProjectedOverlays(
+    container: HTMLElement,
+    overlays: CatHomeProjectedOverlays,
+  ): void {
+    for (const slot of ROOM_SLOTS) {
+      const ov = overlays.slots[slot.id];
+      if (!ov) continue;
+      const el = container.querySelector<HTMLElement>(
+        `[data-testid="home-slot-${slot.id}"]`,
+      );
+      if (!el) continue;
+      const nextLeft =
+        ov.leftPx > 0 ? `${ov.leftPx.toFixed(1)}px` : `${ov.leftPct.toFixed(2)}%`;
+      const nextTop =
+        ov.topPx > 0 ? `${ov.topPx.toFixed(1)}px` : `${ov.topPct.toFixed(2)}%`;
+      if (el.style.left !== nextLeft) el.style.left = nextLeft;
+      if (el.style.top !== nextTop) el.style.top = nextTop;
+    }
+
+    for (const [catId, ov] of Object.entries(overlays.cats)) {
+      const el = container.querySelector<HTMLElement>(
+        `[data-testid="home-room-cat-${catId}"]`,
+      );
+      if (!el) continue;
+      const nextLeft =
+        ov.leftPx > 0 ? `${ov.leftPx.toFixed(1)}px` : `${ov.leftPct.toFixed(2)}%`;
+      const nextTop =
+        ov.topPx > 0 ? `${ov.topPx.toFixed(1)}px` : `${ov.topPct.toFixed(2)}%`;
+      if (el.style.left !== nextLeft) el.style.left = nextLeft;
+      if (el.style.top !== nextTop) el.style.top = nextTop;
+    }
   }
 }

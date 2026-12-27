@@ -1,7 +1,15 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
+import { hasReady3DModel } from '../assets/modelRegistry.ts';
 import type { BoardGrid, CascadeStep, CellCoord, Tile, TileKind } from '../core/types.ts';
+import {
+  type AnimatedActor3D,
+  crossFadeActorClip,
+  spawnProceduralActor3D,
+  SpringValue,
+  trySpawnActor3D,
+} from './catActor3D.ts';
 import { createPawGeometries, disposePawGeometries, type PawGeometries } from './pawGeometry.ts';
 import {
   createPawMaterialBank,
@@ -38,6 +46,11 @@ export interface WebGLMetrics {
   height: number;
   drawCalls: number;
   meshCount: number;
+  companionCats: number;
+  activeOrbs: number;
+  isAnimating?: boolean;
+  paused?: boolean;
+  contextLost?: boolean;
 }
 
 interface TileInstance {
@@ -47,6 +60,51 @@ interface TileInstance {
   col: number;
   group: THREE.Group;
   pawMesh: THREE.Mesh;
+  actor?: AnimatedActor3D;
+  squishSpring: SpringValue;
+  disposed: boolean;
+}
+
+interface CompanionCatSlot {
+  catId: string;
+  element: TileKind;
+  actor: AnimatedActor3D;
+  baseX: number;
+  baseY: number;
+  baseZ: number;
+  bounceSpring: SpringValue;
+  clipMode: 'idle' | 'happy' | 'skill';
+  clipRemainingSec: number;
+  auraRing: THREE.Mesh;
+  auraMat: THREE.MeshBasicMaterial;
+  upgradeToken: number;
+}
+
+interface MatchEnergyOrb {
+  group: THREE.Group;
+  coreMesh: THREE.Mesh;
+  haloMesh: THREE.Mesh;
+  coreMat: THREE.MeshBasicMaterial;
+  haloMat: THREE.MeshBasicMaterial;
+  active: boolean;
+  delaySec: number;
+  elapsedSec: number;
+  durationSec: number;
+  startPos: THREE.Vector3;
+  ctrlPos: THREE.Vector3;
+  endPos: THREE.Vector3;
+  kind: TileKind;
+  targetCatIdx: number;
+}
+
+interface DustMoteData {
+  baseX: number;
+  baseY: number;
+  baseZ: number;
+  phase: number;
+  speed: number;
+  ampX: number;
+  ampY: number;
 }
 
 interface MoveAnimEntry {
@@ -156,6 +214,14 @@ const SPARKLES_PER_TILE_WAVE2 = 6;
 const SHOCKWAVE_POOL_SIZE = 48;
 const POPUP_POOL_SIZE = 12;
 const POPUP_DURATION_MS = 820;
+const PEEK_CAT_Y = 4.06;
+const PEEK_CAT_Z = -0.18;
+const PEEK_CAT_HEIGHT = 0.86;
+const PEEK_CAT_TWO_OFFSET_X = 1.65;
+const ORB_POOL_SIZE = 24;
+const MAX_ORBS_PER_BURST = 12;
+const DUST_MOTE_COUNT = 26;
+const DUST_MOTE_Z = -0.42;
 
 function easeOutCubic(t: number): number {
   const u = 1 - Math.max(0, Math.min(1, t));
@@ -165,6 +231,11 @@ function easeOutCubic(t: number): number {
 function easeInQuad(t: number): number {
   const u = Math.max(0, Math.min(1, t));
   return u * u;
+}
+
+function easeInOutQuad(t: number): number {
+  const u = Math.max(0, Math.min(1, t));
+  return u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2;
 }
 
 export class BoardScene3D {
@@ -179,11 +250,12 @@ export class BoardScene3D {
   private readonly camera: THREE.PerspectiveCamera;
   private readonly renderer: THREE.WebGLRenderer;
   private readonly pmremGenerator: THREE.PMREMGenerator;
-  private readonly envTarget: THREE.WebGLRenderTarget;
+  private envTarget: THREE.WebGLRenderTarget;
 
   private readonly boardGroup: THREE.Group;
   private readonly tilesGroup: THREE.Group;
   private readonly vfxGroup: THREE.Group;
+  private readonly companionGroup: THREE.Group;
   private readonly selectionRing: THREE.Mesh;
   private readonly selectionRingMat: THREE.MeshBasicMaterial;
   private readonly trayGlowMat: THREE.MeshBasicMaterial;
@@ -194,9 +266,15 @@ export class BoardScene3D {
   private readonly pawMaterials: PawMaterialBank;
   private readonly sparklePool: SparkleParticle[] = [];
   private readonly shockwavePool: ShockwaveRing[] = [];
+  private readonly orbPool: MatchEnergyOrb[] = [];
   private readonly popupPool: PopupSlot[] = [];
+  private readonly companionSlots: CompanionCatSlot[] = [];
   private readonly disposableGeometries: THREE.BufferGeometry[] = [];
   private readonly disposableMaterials: THREE.Material[] = [];
+
+  private dustMotes: THREE.Points | null = null;
+  private dustMoteTexture: THREE.CanvasTexture | null = null;
+  private dustMoteData: DustMoteData[] = [];
 
   private readonly tilesById = new Map<number, TileInstance>();
   private readonly raycaster = new THREE.Raycaster();
@@ -214,6 +292,9 @@ export class BoardScene3D {
   private lastFrameTimeMs = 0;
   private totalTimeSec = 0;
   private sparkleSeed = 1;
+  private companionUpgradeCounter = 0;
+  private isPaused = false;
+  private contextLost = false;
   private disposed = false;
 
   private resizeObserver: ResizeObserver | null = null;
@@ -228,6 +309,8 @@ export class BoardScene3D {
   private readonly handlePointerUpBound = (e: PointerEvent) => this.onPointerUp(e);
   private readonly handlePointerCancelBound = (e: PointerEvent) => this.onPointerCancel(e);
   private readonly handleWindowResizeBound = () => this.resize();
+  private readonly handleContextLostBound = (e: Event) => this.onContextLost(e);
+  private readonly handleContextRestoredBound = () => this.onContextRestored();
 
   constructor(options: BoardScene3DOptions) {
     this.container = options.container;
@@ -281,9 +364,12 @@ export class BoardScene3D {
     this.boardGroup = new THREE.Group();
     this.tilesGroup = new THREE.Group();
     this.vfxGroup = new THREE.Group();
+    this.companionGroup = new THREE.Group();
+    this.companionGroup.name = 'board-companion-cats';
     this.scene.add(this.boardGroup);
     this.boardGroup.add(this.tilesGroup);
     this.boardGroup.add(this.vfxGroup);
+    this.boardGroup.add(this.companionGroup);
 
     this.pawGeometries = createPawGeometries();
     this.pawMaterials = createPawMaterialBank(() => {
@@ -303,6 +389,8 @@ export class BoardScene3D {
 
     this.initSparklePool();
     this.initShockwavePool();
+    this.initOrbPool();
+    this.initDustMotes();
     this.initPopupPool();
 
     this.bindInputEvents(canvas);
@@ -550,6 +638,132 @@ export class BoardScene3D {
         maxScale: 1.9,
       });
     }
+  }
+
+  private initOrbPool(): void {
+    const coreGeo = new THREE.SphereGeometry(0.11, 12, 10);
+    const haloGeo = new THREE.SphereGeometry(0.20, 12, 10);
+    this.disposableGeometries.push(coreGeo, haloGeo);
+
+    for (let i = 0; i < ORB_POOL_SIZE; i++) {
+      const coreMat = new THREE.MeshBasicMaterial({
+        color: new THREE.Color('#fff5cc'),
+        transparent: true,
+        opacity: 0.96,
+        depthWrite: false,
+      });
+      const haloMat = new THREE.MeshBasicMaterial({
+        color: new THREE.Color('#ffd86b'),
+        transparent: true,
+        opacity: 0.48,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      });
+      this.disposableMaterials.push(coreMat, haloMat);
+
+      const coreMesh = new THREE.Mesh(coreGeo, coreMat);
+      const haloMesh = new THREE.Mesh(haloGeo, haloMat);
+      const group = new THREE.Group();
+      group.visible = false;
+      group.add(haloMesh, coreMesh);
+      this.vfxGroup.add(group);
+
+      this.orbPool.push({
+        group,
+        coreMesh,
+        haloMesh,
+        coreMat,
+        haloMat,
+        active: false,
+        delaySec: 0,
+        elapsedSec: 0,
+        durationSec: 0.54,
+        startPos: new THREE.Vector3(),
+        ctrlPos: new THREE.Vector3(),
+        endPos: new THREE.Vector3(),
+        kind: 'sun',
+        targetCatIdx: 0,
+      });
+    }
+  }
+
+  private initDustMotes(): void {
+    const size = 32;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      const half = size * 0.5;
+      const grad = ctx.createRadialGradient(half, half, 1, half, half, half);
+      grad.addColorStop(0, 'rgba(255, 245, 214, 0.95)');
+      grad.addColorStop(0.45, 'rgba(255, 230, 178, 0.48)');
+      grad.addColorStop(1, 'rgba(255, 230, 178, 0)');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, size, size);
+    }
+
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.colorSpace = THREE.SRGBColorSpace;
+    texture.needsUpdate = true;
+    this.dustMoteTexture = texture;
+
+    const positions = new Float32Array(DUST_MOTE_COUNT * 3);
+    this.dustMoteData = [];
+
+    // Keep motes strictly outside the tray bounds ([-4.24, 4.24]) at z = -0.42 so
+    // tile/socket interiors are never occluded during DeltaE76 contrast sampling.
+    for (let i = 0; i < DUST_MOTE_COUNT; i++) {
+      let baseX = 0;
+      let baseY = 4.38;
+      if (i < 12) {
+        // Upper attic sill perimeter above the tray
+        baseX = THREE.MathUtils.lerp(-4.35, 4.35, i / 11);
+        baseY = 4.28 + this.nextSparkleRand() * 0.34;
+      } else if (i < 19) {
+        // Left/right outer margins
+        const side = i % 2 === 0 ? -1 : 1;
+        baseX = side * (4.30 + this.nextSparkleRand() * 0.28);
+        baseY = THREE.MathUtils.lerp(-4.1, 4.1, this.nextSparkleRand());
+      } else {
+        // Lower attic rim margin
+        baseX = THREE.MathUtils.lerp(-4.2, 4.2, this.nextSparkleRand());
+        baseY = -4.28 - this.nextSparkleRand() * 0.28;
+      }
+
+      positions[i * 3] = baseX;
+      positions[i * 3 + 1] = baseY;
+      positions[i * 3 + 2] = DUST_MOTE_Z;
+
+      this.dustMoteData.push({
+        baseX,
+        baseY,
+        baseZ: DUST_MOTE_Z,
+        phase: this.nextSparkleRand() * Math.PI * 2,
+        speed: 0.45 + this.nextSparkleRand() * 0.65,
+        ampX: 0.05 + this.nextSparkleRand() * 0.07,
+        ampY: 0.03 + this.nextSparkleRand() * 0.05,
+      });
+    }
+
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    const material = new THREE.PointsMaterial({
+      size: 0.14,
+      map: texture,
+      color: new THREE.Color('#fff1cc'),
+      transparent: true,
+      opacity: 0.42,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+
+    this.disposableGeometries.push(geometry);
+    this.disposableMaterials.push(material);
+
+    this.dustMotes = new THREE.Points(geometry, material);
+    this.dustMotes.name = 'attic-dust-motes';
+    this.boardGroup.add(this.dustMotes);
   }
 
   private initPopupPool(): void {
@@ -856,6 +1070,104 @@ export class BoardScene3D {
     );
   }
 
+  private updateEnergyOrbs(dtSec: number): void {
+    for (const orb of this.orbPool) {
+      if (!orb.active) continue;
+      if (orb.delaySec > 0) {
+        orb.delaySec -= dtSec;
+        continue;
+      }
+
+      orb.group.visible = true;
+      orb.elapsedSec += dtSec;
+      const t = Math.min(1, orb.elapsedSec / orb.durationSec);
+      const e = easeInOutQuad(t);
+      const inv = 1 - e;
+
+      const x =
+        inv * inv * orb.startPos.x +
+        2 * inv * e * orb.ctrlPos.x +
+        e * e * orb.endPos.x;
+      const y =
+        inv * inv * orb.startPos.y +
+        2 * inv * e * orb.ctrlPos.y +
+        e * e * orb.endPos.y;
+      const z =
+        inv * inv * orb.startPos.z +
+        2 * inv * e * orb.ctrlPos.z +
+        e * e * orb.endPos.z;
+
+      orb.group.position.set(x, y, z);
+
+      const pulse = 0.85 + Math.sin(t * Math.PI) * 0.42;
+      const fade = t > 0.88 ? Math.max(0.05, 1 - (t - 0.88) / 0.12) : 1;
+      orb.group.scale.setScalar(pulse * fade);
+      orb.coreMat.opacity = 0.96 * fade;
+      orb.haloMat.opacity = 0.48 * fade;
+
+      if (t >= 1) {
+        orb.active = false;
+        orb.group.visible = false;
+        this.emitShockwave(orb.endPos.x, orb.endPos.y, orb.endPos.z, orb.kind, 0.72);
+        const targetSlot = this.companionSlots[orb.targetCatIdx];
+        if (targetSlot) {
+          targetSlot.bounceSpring.velocity = Math.min(targetSlot.bounceSpring.velocity + 0.65, 2.4);
+          targetSlot.auraMat.color.set(PAW_VISUAL_SPECS[orb.kind].sparkleColor);
+          targetSlot.auraMat.opacity = Math.max(targetSlot.auraMat.opacity, 0.42);
+        }
+      }
+    }
+  }
+
+  private updateDustMotes(): void {
+    if (!this.dustMotes) return;
+    const posAttr = this.dustMotes.geometry.getAttribute('position') as THREE.BufferAttribute;
+    for (let i = 0; i < this.dustMoteData.length; i++) {
+      const m = this.dustMoteData[i];
+      const angle = this.totalTimeSec * m.speed + m.phase;
+      let px = m.baseX + Math.sin(angle) * m.ampX;
+      let py = m.baseY + Math.cos(angle * 0.83) * m.ampY;
+      // Keep strictly outside tray perimeter ([-4.24, 4.24])
+      if (Math.abs(px) <= 4.24 && Math.abs(py) <= 4.24) {
+        py = py >= 0 ? Math.max(4.26, py) : Math.min(-4.26, py);
+      }
+      posAttr.setXYZ(i, px, py, m.baseZ);
+    }
+    posAttr.needsUpdate = true;
+  }
+
+  private updateCompanionCats(dtSec: number): void {
+    for (const slot of this.companionSlots) {
+      slot.actor.update(dtSec);
+      const bounce = slot.bounceSpring.step(dtSec);
+      const idleBreath = Math.sin(this.totalTimeSec * 2.4 + slot.baseX) * 0.008;
+      slot.actor.root.position.y = slot.baseY + Math.max(-0.02, bounce * 0.55) + idleBreath;
+
+      if (slot.clipMode !== 'idle') {
+        slot.clipRemainingSec -= dtSec;
+        if (slot.clipRemainingSec <= 0) {
+          slot.clipMode = 'idle';
+          slot.clipRemainingSec = 0;
+          crossFadeActorClip(slot.actor, 'idle', 0.22);
+        }
+      }
+
+      if (slot.clipMode === 'skill') {
+        const s = 1.05 + Math.sin(this.totalTimeSec * 14) * 0.14;
+        slot.auraRing.scale.set(s, s, 1);
+        slot.auraMat.opacity = Math.max(0, Math.min(0.85, slot.clipRemainingSec * 0.95));
+      } else if (slot.clipMode === 'happy') {
+        const s = 0.94 + Math.sin(this.totalTimeSec * 10) * 0.08;
+        slot.auraRing.scale.set(s, s, 1);
+        slot.auraMat.opacity = Math.max(0, slot.auraMat.opacity - dtSec * 0.55);
+      } else if (slot.auraMat.opacity > 0) {
+        slot.auraMat.opacity = Math.max(0, slot.auraMat.opacity - dtSec * 2.2);
+      }
+
+      slot.auraRing.visible = slot.auraMat.opacity > 0.01;
+    }
+  }
+
   private createTileInstance(tile: Tile, row: number, col: number): TileInstance {
     const matSet = this.pawMaterials.sets[tile.kind];
     const group = new THREE.Group();
@@ -871,16 +1183,63 @@ export class BoardScene3D {
       col,
       group,
       pawMesh,
+      squishSpring: new SpringValue(0, 340, 18),
+      disposed: false,
     };
 
     pawMesh.userData.cellTile = instance;
 
     this.tilesGroup.add(group);
+
+    const pawAssetId = `paw_${tile.kind}`;
+    if (hasReady3DModel(pawAssetId)) {
+      void this.upgradeTileToGlb(instance, pawAssetId);
+    }
+
     return instance;
   }
 
-  private removeTileInstance(tile: TileInstance): void {
+  private async upgradeTileToGlb(instance: TileInstance, pawAssetId: string): Promise<void> {
+    const actor = await trySpawnActor3D(pawAssetId, new THREE.Vector3(0, 0, 0), {
+      contactShadow: false,
+    });
+    if (!actor) return;
+    if (this.disposed || instance.disposed || !instance.group.parent) {
+      actor.dispose();
+      return;
+    }
+
+    actor.root.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(actor.modelGroup);
+    const center = new THREE.Vector3();
+    box.getCenter(center);
+    if (Number.isFinite(center.y)) {
+      actor.modelGroup.position.y -= center.y;
+    }
+
+    actor.root.traverse((node) => {
+      if ((node as THREE.Mesh).isMesh) {
+        node.userData.cellTile = instance;
+      }
+    });
+
+    instance.group.remove(instance.pawMesh);
+    instance.actor = actor;
+    instance.group.add(actor.root);
+    this.renderFrame();
+  }
+
+  private disposeTileInstance(tile: TileInstance): void {
+    tile.disposed = true;
+    if (tile.actor) {
+      tile.actor.dispose();
+      tile.actor = undefined;
+    }
     this.tilesGroup.remove(tile.group);
+  }
+
+  private removeTileInstance(tile: TileInstance): void {
+    this.disposeTileInstance(tile);
     this.tilesById.delete(tile.id);
   }
 
@@ -943,7 +1302,7 @@ export class BoardScene3D {
   private clearCurrentAnimationState(): void {
     if (this.phase.type === 'flip') {
       for (const flip of this.phase.flips) {
-        this.tilesGroup.remove(flip.tile.group);
+        this.disposeTileInstance(flip.tile);
         this.tilesById.delete(flip.tile.id);
       }
     }
@@ -1279,6 +1638,9 @@ export class BoardScene3D {
   }
 
   public setSelected(coord: CellCoord | null): void {
+    const prevKey = this.selectedCoord
+      ? `${this.selectedCoord.row},${this.selectedCoord.col}`
+      : '';
     this.selectedCoord = coord ? { row: coord.row, col: coord.col } : null;
     if (!this.selectedCoord || !this.isValidCell(this.selectedCoord)) {
       this.selectionRing.visible = false;
@@ -1290,6 +1652,282 @@ export class BoardScene3D {
       -0.136,
     );
     this.selectionRing.visible = true;
+
+    const nextKey = `${this.selectedCoord.row},${this.selectedCoord.col}`;
+    if (prevKey !== nextKey) {
+      const selectedTile = this.findTileAtCell(this.selectedCoord.row, this.selectedCoord.col);
+      if (selectedTile) {
+        selectedTile.squishSpring.velocity = 1.65;
+      }
+    }
+  }
+
+  public syncCompanionCats(catIds: string[], elements?: TileKind[]): void {
+    if (this.disposed) return;
+
+    const normalizedIds = catIds
+      .filter((id) => typeof id === 'string' && id.trim().length > 0)
+      .slice(0, 2);
+    const resolvedElements = normalizedIds.map((_, idx) => elements?.[idx] ?? 'sun');
+
+    const isSameIds =
+      normalizedIds.length === this.companionSlots.length &&
+      normalizedIds.every((id, idx) => this.companionSlots[idx]?.catId === id);
+
+    if (isSameIds) {
+      for (let i = 0; i < this.companionSlots.length; i++) {
+        this.companionSlots[i].element = resolvedElements[i];
+      }
+      return;
+    }
+
+    const xPositions =
+      normalizedIds.length === 1
+        ? [0]
+        : [-PEEK_CAT_TWO_OFFSET_X, PEEK_CAT_TWO_OFFSET_X];
+
+    const reusableByCatId = new Map<string, CompanionCatSlot[]>();
+    for (const slot of this.companionSlots) {
+      const bucket = reusableByCatId.get(slot.catId);
+      if (bucket) {
+        bucket.push(slot);
+      } else {
+        reusableByCatId.set(slot.catId, [slot]);
+      }
+    }
+    this.companionSlots.length = 0;
+
+    for (let i = 0; i < normalizedIds.length; i++) {
+      const catId = normalizedIds[i];
+      const element = resolvedElements[i];
+      const baseX = xPositions[i];
+      const baseY = PEEK_CAT_Y;
+      const baseZ = PEEK_CAT_Z;
+      const yaw = baseX < 0 ? 0.10 : baseX > 0 ? -0.10 : 0;
+
+      const existingBucket = reusableByCatId.get(catId);
+      const reused = existingBucket?.shift();
+
+      if (reused) {
+        reused.element = element;
+        reused.baseX = baseX;
+        reused.baseY = baseY;
+        reused.baseZ = baseZ;
+        reused.actor.root.position.set(baseX, baseY, baseZ);
+        reused.actor.root.rotation.set(0.05, yaw, 0);
+        reused.auraRing.position.set(baseX, baseY + 0.24, baseZ + 0.10);
+        this.companionSlots.push(reused);
+        continue;
+      }
+
+      const pos = new THREE.Vector3(baseX, baseY, baseZ);
+      const actor = spawnProceduralActor3D(catId, pos, {
+        variant: 'peek',
+        targetHeightUnits: PEEK_CAT_HEIGHT,
+        contactShadow: false,
+      });
+      actor.root.rotation.set(0.05, yaw, 0);
+      this.companionGroup.add(actor.root);
+
+      const auraGeo = new THREE.RingGeometry(0.18, 0.29, 28);
+      const auraMat = new THREE.MeshBasicMaterial({
+        color: new THREE.Color(PAW_VISUAL_SPECS[element].sparkleColor),
+        transparent: true,
+        opacity: 0,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      });
+      const auraRing = new THREE.Mesh(auraGeo, auraMat);
+      auraRing.position.set(baseX, baseY + 0.24, baseZ + 0.10);
+      auraRing.visible = false;
+      this.companionGroup.add(auraRing);
+
+      const upgradeToken = ++this.companionUpgradeCounter;
+      const slot: CompanionCatSlot = {
+        catId,
+        element,
+        actor,
+        baseX,
+        baseY,
+        baseZ,
+        bounceSpring: new SpringValue(0, 280, 14),
+        clipMode: 'idle',
+        clipRemainingSec: 0,
+        auraRing,
+        auraMat,
+        upgradeToken,
+      };
+      this.companionSlots.push(slot);
+
+      if (hasReady3DModel(catId)) {
+        void this.upgradeCompanionSlotToGlb(slot, catId, pos, upgradeToken);
+      }
+    }
+
+    // Dispose any removed companion slots
+    for (const remaining of reusableByCatId.values()) {
+      for (const oldSlot of remaining) {
+        this.disposeCompanionSlot(oldSlot);
+      }
+    }
+
+    if (!this.isPaused) {
+      this.renderFrame();
+    }
+  }
+
+  private async upgradeCompanionSlotToGlb(
+    slot: CompanionCatSlot,
+    catId: string,
+    pos: THREE.Vector3,
+    token: number,
+  ): Promise<void> {
+    const glbActor = await trySpawnActor3D(catId, pos, {
+      variant: 'peek',
+      targetHeightUnits: PEEK_CAT_HEIGHT,
+      contactShadow: false,
+    });
+    if (!glbActor) return;
+    if (
+      this.disposed ||
+      slot.upgradeToken !== token ||
+      !this.companionSlots.includes(slot)
+    ) {
+      glbActor.dispose();
+      return;
+    }
+
+    glbActor.root.position.copy(slot.actor.root.position);
+    glbActor.root.rotation.copy(slot.actor.root.rotation);
+    if (slot.clipMode !== 'idle') {
+      glbActor.playClip(slot.clipMode, 0.12, slot.clipMode === 'skill');
+    }
+    slot.actor.dispose();
+    slot.actor = glbActor;
+    this.companionGroup.add(glbActor.root);
+
+    if (!this.isPaused) {
+      this.renderFrame();
+    }
+  }
+
+  private disposeCompanionSlot(slot: CompanionCatSlot): void {
+    slot.upgradeToken = -1;
+    slot.actor.dispose();
+    slot.auraRing.removeFromParent();
+    slot.auraRing.geometry.dispose();
+    slot.auraMat.dispose();
+  }
+
+  public triggerCompanionCheer(element?: TileKind): void {
+    if (this.disposed || this.companionSlots.length === 0) return;
+
+    for (const slot of this.companionSlots) {
+      const matches = element !== undefined && slot.element === element;
+      slot.clipMode = 'happy';
+      slot.clipRemainingSec = 0.9;
+      crossFadeActorClip(slot.actor, 'happy', 0.12);
+      slot.bounceSpring.velocity = matches ? 2.1 : 1.55;
+
+      const auraKind = element ?? slot.element;
+      slot.auraMat.color.set(PAW_VISUAL_SPECS[auraKind].sparkleColor);
+      slot.auraMat.opacity = matches ? 0.62 : 0.34;
+    }
+  }
+
+  public triggerCompanionSkill(catIndex: number, element?: TileKind): void {
+    if (this.disposed || this.companionSlots.length === 0) return;
+    const slot = this.companionSlots[catIndex];
+    if (!slot) return;
+
+    const kind = element ?? slot.element ?? 'sun';
+    slot.clipMode = 'skill';
+    slot.clipRemainingSec = 1.0;
+    slot.actor.playClip('skill', 0.10, true);
+    slot.bounceSpring.velocity = 2.6;
+
+    slot.auraMat.color.set(PAW_VISUAL_SPECS[kind].sparkleColor);
+    slot.auraMat.opacity = 0.85;
+
+    this.emitSparkleBurst(slot.baseX, slot.baseY + 0.24, slot.baseZ + 0.16, kind, 1);
+    this.emitShockwave(slot.baseX, slot.baseY + 0.24, slot.baseZ + 0.14, kind, 1.45);
+  }
+
+  public spawnMatchEnergyOrbs(
+    sources: Array<{ row: number; col: number; kind: TileKind }>,
+    targetCatIndex?: number,
+  ): void {
+    if (this.disposed || sources.length === 0) return;
+
+    const total = Math.min(sources.length, MAX_ORBS_PER_BURST);
+    const step = sources.length / total;
+
+    for (let i = 0; i < total; i++) {
+      const src = sources[Math.min(sources.length - 1, Math.floor(i * step))];
+      const orb = this.orbPool.find((o) => !o.active);
+      if (!orb) break;
+
+      const startX = this.colToX(src.col);
+      const startY = this.rowToY(src.row);
+      orb.startPos.set(startX, startY, 0.28);
+
+      let catIdx = 0;
+      if (this.companionSlots.length > 0) {
+        catIdx =
+          targetCatIndex !== undefined
+            ? Math.abs(targetCatIndex) % this.companionSlots.length
+            : i % this.companionSlots.length;
+        const cat = this.companionSlots[catIdx];
+        orb.endPos.set(cat.baseX, cat.baseY + 0.24, cat.baseZ + 0.16);
+      } else {
+        orb.endPos.set(0, 4.18, 0.05);
+      }
+
+      const lateralSign = startX <= orb.endPos.x ? -1 : 1;
+      const midX = (startX + orb.endPos.x) * 0.5 + lateralSign * (0.35 + (i % 2) * 0.22);
+      const midY = (startY + orb.endPos.y) * 0.5 + 0.35;
+      orb.ctrlPos.set(midX, midY, 1.05);
+
+      const spec = PAW_VISUAL_SPECS[src.kind];
+      orb.coreMat.color.set(spec.sparkleColor).lerp(new THREE.Color('#ffffff'), 0.35);
+      orb.haloMat.color.set(spec.rimColor);
+      orb.coreMat.opacity = 0.96;
+      orb.haloMat.opacity = 0.48;
+
+      orb.kind = src.kind;
+      orb.targetCatIdx = catIdx;
+      orb.active = true;
+      orb.delaySec = i * 0.045;
+      orb.elapsedSec = 0;
+      orb.durationSec = 0.54;
+      orb.group.position.copy(orb.startPos);
+      orb.group.scale.setScalar(0.85);
+      orb.group.visible = orb.delaySec === 0;
+    }
+  }
+
+  public setPaused(paused: boolean): void {
+    if (this.disposed) return;
+    if (this.isPaused === paused && (!paused ? this.rafId !== null : true)) {
+      return;
+    }
+    this.isPaused = paused;
+    if (paused) {
+      if (this.rafId !== null) {
+        cancelAnimationFrame(this.rafId);
+        this.rafId = null;
+      }
+      return;
+    }
+    if (!this.contextLost) {
+      this.lastFrameTimeMs = performance.now();
+      this.resize();
+      this.renderFrame();
+      if (this.rafId === null) {
+        this.startLoop();
+      }
+    }
   }
 
   public setFlipHold(holdAtPi: boolean): void {
@@ -1376,6 +2014,10 @@ export class BoardScene3D {
     };
   }
 
+  public getMetrics(): WebGLMetrics {
+    return this.getWebGLMetrics();
+  }
+
   public getWebGLMetrics(): WebGLMetrics {
     let meshCount = 0;
     this.scene.traverse((obj) => {
@@ -1384,11 +2026,21 @@ export class BoardScene3D {
       }
     });
 
+    let activeOrbs = 0;
+    for (const orb of this.orbPool) {
+      if (orb.active) activeOrbs++;
+    }
+
     return {
       width: this.renderer.domElement.width,
       height: this.renderer.domElement.height,
       drawCalls: this.renderer.info.render.calls,
       meshCount,
+      companionCats: this.companionSlots.length,
+      activeOrbs,
+      isAnimating: this.isAnimating,
+      paused: this.isPaused,
+      contextLost: this.contextLost,
     };
   }
 
@@ -1458,11 +2110,42 @@ export class BoardScene3D {
     canvas.addEventListener('pointermove', this.handlePointerMoveBound);
     canvas.addEventListener('pointerup', this.handlePointerUpBound);
     canvas.addEventListener('pointercancel', this.handlePointerCancelBound);
+    canvas.addEventListener('webglcontextlost', this.handleContextLostBound, false);
+    canvas.addEventListener('webglcontextrestored', this.handleContextRestoredBound, false);
     window.addEventListener('resize', this.handleWindowResizeBound);
 
     if (typeof ResizeObserver !== 'undefined') {
       this.resizeObserver = new ResizeObserver(() => this.resize());
       this.resizeObserver.observe(this.container);
+    }
+  }
+
+  private onContextLost(e: Event): void {
+    e.preventDefault();
+    this.contextLost = true;
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+  }
+
+  private onContextRestored(): void {
+    this.contextLost = false;
+    if (this.disposed) return;
+
+    this.envTarget.dispose();
+    const roomEnv = new RoomEnvironment();
+    this.envTarget = this.pmremGenerator.fromScene(roomEnv, 0.04);
+    roomEnv.dispose();
+    this.scene.environment = this.envTarget.texture;
+
+    if (!this.isPaused) {
+      this.lastFrameTimeMs = performance.now();
+      this.resize();
+      this.renderFrame();
+      if (this.rafId === null) {
+        this.startLoop();
+      }
     }
   }
 
@@ -1477,28 +2160,43 @@ export class BoardScene3D {
 
     this.raycaster.setFromCamera(ndc, this.camera);
 
+    // Intersect boardPlane first to estimate (approxRow, approxCol) and narrow raycast targets
+    const hitPoint = new THREE.Vector3();
+    const planeHit = this.raycaster.ray.intersectPlane(this.boardPlane, hitPoint);
+    let approxCoord: CellCoord | null = null;
+    if (planeHit) {
+      const approxCol = Math.round(hitPoint.x / CELL_SPACING + (this.cols - 1) * 0.5);
+      const approxRow = Math.round((this.rows - 1) * 0.5 - hitPoint.y / CELL_SPACING);
+      if (this.isValidCell({ row: approxRow, col: approxCol })) {
+        approxCoord = { row: approxRow, col: approxCol };
+      }
+    }
+
     const targets: THREE.Object3D[] = [];
     for (const tile of this.tilesById.values()) {
-      targets.push(tile.pawMesh);
+      if (
+        approxCoord &&
+        (Math.abs(tile.row - approxCoord.row) > 1 ||
+          Math.abs(tile.col - approxCoord.col) > 1)
+      ) {
+        continue;
+      }
+      targets.push(tile.actor ? tile.actor.root : tile.pawMesh);
     }
 
-    const hits = this.raycaster.intersectObjects(targets, false);
-    if (hits.length > 0) {
-      const tile = hits[0].object.userData.cellTile as TileInstance | undefined;
-      if (tile && this.isValidCell({ row: tile.row, col: tile.col })) {
-        return { row: tile.row, col: tile.col };
+    if (targets.length > 0) {
+      const hits = this.raycaster.intersectObjects(targets, true);
+      if (hits.length > 0) {
+        const tile = hits[0].object.userData.cellTile as TileInstance | undefined;
+        if (tile && this.isValidCell({ row: tile.row, col: tile.col })) {
+          return { row: tile.row, col: tile.col };
+        }
       }
     }
 
-    // Fallback to z=0 board plane intersection so toe valleys still select cleanly
-    const hitPoint = new THREE.Vector3();
-    if (this.raycaster.ray.intersectPlane(this.boardPlane, hitPoint)) {
-      const col = Math.round(hitPoint.x / CELL_SPACING + (this.cols - 1) * 0.5);
-      const row = Math.round((this.rows - 1) * 0.5 - hitPoint.y / CELL_SPACING);
-      const coord = { row, col };
-      if (this.isValidCell(coord)) {
-        return coord;
-      }
+    // Fallback to z=0 board plane coordinate so toe valleys still select cleanly
+    if (approxCoord) {
+      return approxCoord;
     }
 
     return null;
@@ -1510,6 +2208,12 @@ export class BoardScene3D {
 
     const cell = this.getCellFromClientPos(e.clientX, e.clientY);
     if (!cell) return;
+
+    const pressedTile = this.findTileAtCell(cell.row, cell.col);
+    if (pressedTile) {
+      pressedTile.squishSpring.position = -0.09;
+      pressedTile.squishSpring.velocity = -0.8;
+    }
 
     this.hintPair = null;
     this.activePointerId = e.pointerId;
@@ -1594,18 +2298,26 @@ export class BoardScene3D {
   }
 
   private startLoop(): void {
+    if (this.rafId !== null || this.isPaused || this.contextLost || this.disposed) return;
     this.lastFrameTimeMs = performance.now();
     const tick = (nowMs: number) => {
-      if (this.disposed) return;
-      const dtMs = Math.min(50, Math.max(0, nowMs - this.lastFrameTimeMs));
+      if (this.disposed || this.isPaused || this.contextLost) {
+        this.rafId = null;
+        return;
+      }
+      const dtMs = Math.min(85, Math.max(0, nowMs - this.lastFrameTimeMs));
+      const dtSec = dtMs * 0.001;
       this.lastFrameTimeMs = nowMs;
-      this.totalTimeSec += dtMs * 0.001;
+      this.totalTimeSec += dtSec;
 
       this.updateAnimations(dtMs);
       this.updateSparkles(dtMs);
       this.updateShockwaves(dtMs);
+      this.updateEnergyOrbs(dtSec);
+      this.updateDustMotes();
+      this.updateCompanionCats(dtSec);
       this.updatePopups(dtMs);
-      this.updateIdleEffects();
+      this.updateIdleEffects(dtSec);
       this.renderFrame();
 
       this.rafId = requestAnimationFrame(tick);
@@ -1613,8 +2325,12 @@ export class BoardScene3D {
     this.rafId = requestAnimationFrame(tick);
   }
 
-  private updateIdleEffects(): void {
+  private updateIdleEffects(dtSec: number): void {
     this.trayGlowMat.opacity = 0.34 + Math.sin(this.totalTimeSec * 2.1) * 0.06;
+
+    for (const tile of this.tilesById.values()) {
+      tile.actor?.update(dtSec);
+    }
 
     if (!this.isAnimating && this.selectedCoord && this.isValidCell(this.selectedCoord)) {
       const breath = 0.5 + 0.5 * Math.sin(this.totalTimeSec * 4.4);
@@ -1625,9 +2341,10 @@ export class BoardScene3D {
 
       const selectedTile = this.findTileAtCell(this.selectedCoord.row, this.selectedCoord.col);
       for (const tile of this.tilesById.values()) {
+        const q = tile.squishSpring.step(dtSec);
         if (tile === selectedTile) {
           const s = 1.07 + breath * 0.045;
-          tile.group.scale.set(s, s, s);
+          tile.group.scale.set(s * (1 + q), s * (1 + q), s * (1 - q * 0.8));
           tile.group.position.z = 0.14 + breath * 0.08;
           tile.group.rotation.set(
             -0.045 + Math.sin(this.totalTimeSec * 2.8) * 0.028,
@@ -1635,7 +2352,7 @@ export class BoardScene3D {
             Math.sin(this.totalTimeSec * 2.1) * 0.022,
           );
         } else {
-          tile.group.scale.set(1, 1, 1);
+          tile.group.scale.set(1 + q, 1 + q, 1 - q * 0.8);
           tile.group.position.z = 0;
           tile.group.rotation.set(0, 0, 0);
         }
@@ -1662,12 +2379,13 @@ export class BoardScene3D {
         }
 
         for (const tile of this.tilesById.values()) {
+          const q = tile.squishSpring.step(dtSec);
           const baseX = this.colToX(tile.col);
           const baseY = this.rowToY(tile.row);
           if (hintA && hintB && (tile === hintA || tile === hintB)) {
             const dir = tile === hintA ? 1 : -1;
             const s = 1.04 + hintWave * 0.055;
-            tile.group.scale.set(s, s, s);
+            tile.group.scale.set(s * (1 + q), s * (1 + q), s * (1 - q * 0.8));
             tile.group.position.set(
               baseX + dx * nudge * dir,
               baseY + dy * nudge * dir,
@@ -1675,7 +2393,13 @@ export class BoardScene3D {
             );
             tile.group.rotation.set(0, 0, Math.sin(this.totalTimeSec * 6.0) * 0.045 * dir);
           } else {
-            tile.group.scale.set(1, 1, 1);
+            if (Math.abs(q) < 1e-4 && Math.abs(tile.squishSpring.velocity) < 1e-4) {
+              tile.squishSpring.position = 0;
+              tile.squishSpring.velocity = 0;
+              tile.group.scale.set(1, 1, 1);
+            } else {
+              tile.group.scale.set(1 + q, 1 + q, 1 - q * 0.8);
+            }
             tile.group.position.set(baseX, baseY, 0);
             tile.group.rotation.set(0, 0, 0);
           }
@@ -1801,6 +2525,7 @@ export class BoardScene3D {
       }
 
       for (const flip of this.phase.flips) {
+        flip.tile.actor?.update(dtMs * 0.001);
         flip.angleRad = rotY;
         flip.tile.group.rotation.set(rotX, rotY, 0);
         flip.tile.group.position.z = zLift;
@@ -1858,7 +2583,7 @@ export class BoardScene3D {
       if (!this.flipHold && t >= 1) {
         const completedStep = this.phase.step;
         for (const flip of this.phase.flips) {
-          this.tilesGroup.remove(flip.tile.group);
+          this.disposeTileInstance(flip.tile);
         }
         this.beginGravityPhase(completedStep.gridAfterRefill);
       }
@@ -1952,7 +2677,7 @@ export class BoardScene3D {
   }
 
   private renderFrame(): void {
-    if (this.disposed) return;
+    if (this.disposed || this.contextLost) return;
     this.renderer.render(this.scene, this.camera);
   }
 
@@ -1970,6 +2695,8 @@ export class BoardScene3D {
     canvas.removeEventListener('pointermove', this.handlePointerMoveBound);
     canvas.removeEventListener('pointerup', this.handlePointerUpBound);
     canvas.removeEventListener('pointercancel', this.handlePointerCancelBound);
+    canvas.removeEventListener('webglcontextlost', this.handleContextLostBound, false);
+    canvas.removeEventListener('webglcontextrestored', this.handleContextRestoredBound, false);
     window.removeEventListener('resize', this.handleWindowResizeBound);
 
     this.resizeObserver?.disconnect();
@@ -1977,9 +2704,29 @@ export class BoardScene3D {
 
     this.clearCurrentAnimationState();
     for (const tile of Array.from(this.tilesById.values())) {
-      this.tilesGroup.remove(tile.group);
+      this.disposeTileInstance(tile);
     }
     this.tilesById.clear();
+
+    for (const slot of this.companionSlots) {
+      this.disposeCompanionSlot(slot);
+    }
+    this.companionSlots.length = 0;
+
+    for (const orb of this.orbPool) {
+      orb.active = false;
+      orb.group.visible = false;
+      this.vfxGroup.remove(orb.group);
+    }
+    this.orbPool.length = 0;
+
+    if (this.dustMotes) {
+      this.dustMotes.removeFromParent();
+      this.dustMotes = null;
+    }
+    this.dustMoteData.length = 0;
+    this.dustMoteTexture?.dispose();
+    this.dustMoteTexture = null;
 
     for (const p of this.sparklePool) {
       p.active = false;

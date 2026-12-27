@@ -1,6 +1,5 @@
 import { getCatAssets } from '../assets/catAssets.ts';
 import { hasReady3DModel } from '../assets/modelRegistry.ts';
-import { UI_ART_URLS } from '../assets/uiAssets.ts';
 import { GAME_CONFIG } from '../config.ts';
 import type {
   CatDefinition,
@@ -18,10 +17,18 @@ import { canUpgradeOwnedCat, getUpgradeShardCost } from '../gacha/roller.ts';
 import { t, type TranslationKey } from '../i18n/index.ts';
 import { icon, renderCozyRibbonBanner } from './icons.ts';
 
+export interface FeaturedHeroState {
+  catId: string;
+  rarity: Rarity;
+  element: TileKind;
+  isOwned: boolean;
+}
+
 export interface CollectionViewActions {
   onEquipToggle: (catId: string, currentlyEquipped: boolean) => void;
   onUpgrade: (catId: string) => void;
   onOpenLore?: (catId: string) => void;
+  onViewRendered?: (hero: FeaturedHeroState) => void;
 }
 
 type CollectionFilter = 'all' | 'owned' | 'locked';
@@ -96,6 +103,43 @@ function formatAbilityDescription(
     passive: passiveDisplay,
     power: powerDisplay,
   });
+}
+
+export function getFeaturedHeroState(state: GameSnapshot): FeaturedHeroState {
+  const sorted = [...CAT_CATALOG]
+    .filter((cat) => {
+      const isOwned = Boolean(state.collection[cat.id]);
+      if (activeCollectionFilter === 'owned') return isOwned;
+      if (activeCollectionFilter === 'locked') return !isOwned;
+      return true;
+    })
+    .sort((a, b) => {
+      const ownedA = Boolean(state.collection[a.id]);
+      const ownedB = Boolean(state.collection[b.id]);
+      if (ownedA !== ownedB) return ownedA ? -1 : 1;
+      if (ownedA && ownedB) {
+        const eqA = state.equippedCatIds.includes(a.id);
+        const eqB = state.equippedCatIds.includes(b.id);
+        if (eqA !== eqB) return eqA ? -1 : 1;
+        return RARITY_ORDER[b.rarity] - RARITY_ORDER[a.rarity];
+      }
+      return a.pawUnlockTarget - b.pawUnlockTarget;
+    });
+
+  const fallbackHero =
+    CAT_CATALOG.find((c) => c.id === state.equippedCatIds[0]) ??
+    sorted[0] ??
+    CAT_CATALOG[0];
+  const heroCat =
+    (featuredCatId && CAT_CATALOG.find((c) => c.id === featuredCatId)) ||
+    fallbackHero;
+
+  return {
+    catId: heroCat.id,
+    rarity: heroCat.rarity,
+    element: heroCat.element,
+    isOwned: Boolean(state.collection[heroCat.id]),
+  };
 }
 
 export function renderCollectionView(
@@ -349,10 +393,8 @@ export function renderCollectionView(
         class="cozy-hero-card cozy-wood-frame cozy-hero-card--${heroCat.rarity}"
         data-testid="collection-hero-card"
       >
-        <div
-          class="cozy-hero-stage"
-          style="background-image: url('${UI_ART_URLS.collectionHeroBg}')"
-        >
+        <div class="cozy-hero-stage">
+          <div class="collection-hero-3d-slot" data-testid="collection-hero-3d-slot"></div>
           <div class="cozy-hero-top-left">
             <span class="cozy-hero-name-pill">${escapeHtml(t(locale, heroCat.nameKey))}</span>
             ${renderStars(heroStars)}
@@ -363,20 +405,6 @@ export function renderCollectionView(
               <img src="${heroAssets.pawFrontUrl}" alt="" width="14" height="14" />
               ${escapeHtml(t(locale, heroCat.ability.nameKey))}
             </span>
-          </div>
-
-          <div class="cozy-hero-cat-wrap">
-            <span class="cozy-hero-sparkles" aria-hidden="true">
-              <span class="hero-sparkle s1"></span>
-              <span class="hero-sparkle s2"></span>
-              <span class="hero-sparkle s3"></span>
-            </span>
-            <span class="cozy-hero-contact-shadow" aria-hidden="true"></span>
-            <img
-              class="cozy-hero-cat-img ${heroIsOwned ? '' : 'is-locked-silhouette'}"
-              src="${heroAssets.characterUrl}"
-              alt="${escapeHtml(t(locale, heroCat.nameKey))}"
-            />
           </div>
 
           <div class="cozy-hero-bottom-left">
@@ -476,4 +504,11 @@ export function renderCollectionView(
       .querySelector<HTMLButtonElement>(`[data-testid="upgrade-btn-${cat.id}"]`)
       ?.addEventListener('click', () => actions.onUpgrade(cat.id));
   }
+
+  actions.onViewRendered?.({
+    catId: heroCat.id,
+    rarity: heroCat.rarity,
+    element: heroCat.element,
+    isOwned: heroIsOwned,
+  });
 }

@@ -793,6 +793,12 @@ async function performTapTapSwap(
   const bx = rectB.x + rectB.width * 0.5;
   const by = rectB.y + rectB.height * 0.5;
 
+  await page.waitForFunction(
+    () => !window.__GAME_DEBUG__!.getWebGLMetrics().isAnimating,
+    null,
+    { polling: 40, timeout: 10_000 },
+  );
+
   for (let attempt = 0; attempt < 30; attempt++) {
     await page.touchscreen.tap(ax, ay);
     const selected = await page.evaluate(() => window.__GAME_DEBUG__!.getSnapshot().selected);
@@ -843,21 +849,77 @@ async function performSwipeSwap(
   await page.mouse.up();
 }
 
+async function assertCanvasVisible(page: Page, slotSelector: string): Promise<void> {
+  const canvas = page.locator(`${slotSelector} canvas`);
+  await expect(canvas).toBeVisible();
+  const dims = await page.evaluate((sel) => {
+    const el = document.querySelector<HTMLCanvasElement>(`${sel} canvas`);
+    if (!el) return null;
+    const rect = el.getBoundingClientRect();
+    return {
+      rectWidth: rect.width,
+      rectHeight: rect.height,
+      bufferWidth: el.width,
+      bufferHeight: el.height,
+    };
+  }, slotSelector);
+  expect(dims, `Canvas missing in ${slotSelector}`).not.toBeNull();
+  expect(dims!.rectWidth, `${slotSelector} canvas CSS width`).toBeGreaterThan(0);
+  expect(dims!.rectHeight, `${slotSelector} canvas CSS height`).toBeGreaterThan(0);
+  expect(dims!.bufferWidth, `${slotSelector} canvas buffer width`).toBeGreaterThan(0);
+  expect(dims!.bufferHeight, `${slotSelector} canvas buffer height`).toBeGreaterThan(0);
+}
+
+async function assertSecondaryStageActive(
+  page: Page,
+  expectedMode: 'gacha' | 'home' | 'collection',
+): Promise<void> {
+  await page.waitForFunction(
+    (mode) => {
+      const m = window.__GAME_DEBUG__!.getSecondaryStageMetrics();
+      return (
+        m.hasRenderer === true &&
+        m.activeMode === mode &&
+        m.isPaused === false &&
+        m.contextLost === false &&
+        m.drawCalls > 0 &&
+        m.width > 0 &&
+        m.height > 0
+      );
+    },
+    expectedMode,
+    { polling: 50, timeout: 15_000 },
+  );
+  const metrics = await page.evaluate(() =>
+    window.__GAME_DEBUG__!.getSecondaryStageMetrics(),
+  );
+  expect(metrics.hasRenderer).toBe(true);
+  expect(metrics.activeMode).toBe(expectedMode);
+  expect(metrics.isPaused).toBe(false);
+  expect(metrics.contextLost).toBe(false);
+  expect(metrics.drawCalls).toBeGreaterThan(0);
+}
+
 test.describe('Кото-Лапки / Three Cats Gacha — Mobile Portrait WebGL & Roulette Showcase', () => {
   test('renders 3D board, flips reverse coat, activates ability, watches Yandex ad, spins roulette wheel, checks 27-cat Collection, and switches RU/EN cleanly', async ({
     page,
   }) => {
     const pageErrors: string[] = [];
     const consoleErrors: string[] = [];
+    const webglWarnings: string[] = [];
     const failedResponses: string[] = [];
 
     page.on('pageerror', (err) => {
       pageErrors.push(err.message || String(err));
     });
     page.on('console', (msg) => {
+      const text = msg.text();
+      if (/too many active webgl contexts|webglcontextlost/i.test(text)) {
+        webglWarnings.push(`[${msg.type()}] ${text}`);
+      }
       if (msg.type() === 'error') {
         const loc = msg.location()?.url;
-        consoleErrors.push(loc ? `${msg.text()} (${loc})` : msg.text());
+        consoleErrors.push(loc ? `${text} (${loc})` : text);
       }
     });
     page.on('response', (res) => {
@@ -890,6 +952,7 @@ test.describe('Кото-Лапки / Three Cats Gacha — Mobile Portrait WebGL 
           window.__GAME_DEBUG__!.areTexturesReady() &&
           m.drawCalls > 0 &&
           m.meshCount > 0 &&
+          m.companionCats >= 1 &&
           m.width > 0 &&
           m.height > 0
         );
@@ -908,6 +971,9 @@ test.describe('Кото-Лапки / Three Cats Gacha — Mobile Portrait WebGL 
     const metrics = await page.evaluate(() => window.__GAME_DEBUG__!.getWebGLMetrics());
     expect(metrics.drawCalls).toBeGreaterThan(0);
     expect(metrics.meshCount).toBeGreaterThan(0);
+    expect(metrics.companionCats).toBeGreaterThanOrEqual(1);
+    expect(metrics.paused).toBe(false);
+    expect(metrics.contextLost).toBe(false);
 
     const framePng = await capturePng(page, '01_board_idle.png');
     expect(framePng.byteLength).toBeGreaterThan(10_000);
@@ -1264,9 +1330,12 @@ test.describe('Кото-Лапки / Three Cats Gacha — Mobile Portrait WebGL 
     const afterAdSnap = await page.evaluate(() => window.__GAME_DEBUG__!.getSnapshot());
     expect(afterAdSnap.spins).toBe(spinsBeforeAd + 1);
 
-    // Capture the cozy Gacha Capsule Machine default view first (roulette wheel hidden)
+    // Capture the cozy Gacha Capsule Machine 3D view first (roulette wheel hidden)
     await expect(page.getByTestId('gacha-machine-stage')).toBeVisible();
     await expect(page.getByTestId('roulette-wheel')).toBeHidden();
+    await assertCanvasVisible(page, '[data-testid="gacha-3d-canvas-slot"]');
+    await assertSecondaryStageActive(page, 'gacha');
+    expect(await page.evaluate(() => window.__GAME_DEBUG__!.getWebGLMetrics().paused)).toBe(true);
     await page.evaluate(() => {
       const el = document.querySelector('#tab-gacha');
       if (el) el.scrollTop = 0;
@@ -1275,10 +1344,51 @@ test.describe('Кото-Лапки / Three Cats Gacha — Mobile Portrait WebGL 
     await assertVisibleImagesLoaded(page, '#tab-gacha');
     await capturePng(page, '04a_gacha_machine.png');
 
+    // Trigger a 3D Gacha Capsule pull via the machine lever and capture mid-reveal
+    await page.getByTestId('gacha-lever-btn').click();
+    await page.waitForFunction(
+      () => {
+        const m = window.__GAME_DEBUG__!.getGachaSceneMetrics();
+        return m.isAnimating === true && (m.pullStage === 'wobble' || m.pullStage === 'open');
+      },
+      null,
+      { polling: 30, timeout: 5_000 },
+    );
+    const machineAnimMetrics = await page.evaluate(() =>
+      window.__GAME_DEBUG__!.getGachaSceneMetrics(),
+    );
+    expect(machineAnimMetrics.isAnimating).toBe(true);
+    expect(machineAnimMetrics.drawCalls).toBeGreaterThan(0);
+    await capturePng(page, '04b_gacha_capsule_reveal.png');
+
+    await expect(page.getByTestId('gacha-results')).toBeVisible({ timeout: 10_000 });
+    await page.waitForFunction(
+      () => window.__GAME_DEBUG__!.getGachaSceneMetrics().isAnimating === false,
+      null,
+      { polling: 50, timeout: 5_000 },
+    );
+
+    // Grant 1 more spin quickly via fast-mode ad so the Roulette Wheel spin check still has a spin
+    await page.evaluate(() => window.__GAME_DEBUG__!.setFastMode(true));
+    const spinsBeforeWheelAd = await page.evaluate(
+      () => window.__GAME_DEBUG__!.getSnapshot().spins,
+    );
+    await page.getByTestId('watch-ad-spin-btn').click();
+    await page.waitForFunction(
+      (expectedMin) => window.__GAME_DEBUG__!.getSnapshot().spins >= expectedMin,
+      spinsBeforeWheelAd + 1,
+      { polling: 50, timeout: 10_000 },
+    );
+    await expect(adOverlay).toBeHidden({ timeout: 5_000 });
+    await page.evaluate(() => window.__GAME_DEBUG__!.setFastMode(false));
+
     // Switch to the real spinning Roulette Wheel mode for the spin check
     await page.getByTestId('gacha-mode-wheel').click();
     await expect(page.getByTestId('roulette-wheel')).toBeVisible();
     await expect(page.getByTestId('gacha-machine-stage')).toBeHidden();
+    expect(
+      await page.evaluate(() => window.__GAME_DEBUG__!.getSecondaryStageMetrics().isPaused),
+    ).toBe(true);
 
     // Ensure all 45 unified roulette thumbnails are loaded before spinning
     await page.waitForFunction(
@@ -1288,6 +1398,10 @@ test.describe('Кото-Лапки / Three Cats Gacha — Mobile Portrait WebGL 
     );
     const preSpinRoulette = await page.evaluate(() => window.__GAME_DEBUG__!.getRouletteState());
     expect(preSpinRoulette.imagesLoaded).toBe(true);
+
+    const spinsBeforeWheelPull = await page.evaluate(
+      () => window.__GAME_DEBUG__!.getSnapshot().spins,
+    );
 
     // Keep fastMode=false during spin so we capture the spinning roulette wheel mid-animation!
     const pull1Btn = page.getByTestId('pull-1-btn');
@@ -1316,7 +1430,7 @@ test.describe('Кото-Лапки / Three Cats Gacha — Mobile Portrait WebGL 
     expect(rouletteState.landedSliceIndex).toBe(rouletteState.targetIndex);
 
     const afterPullSnap = await page.evaluate(() => window.__GAME_DEBUG__!.getSnapshot());
-    expect(afterPullSnap.spins).toBe(afterAdSnap.spins - 1);
+    expect(afterPullSnap.spins).toBe(spinsBeforeWheelPull - 1);
     expect(afterPullSnap.lastPulls).toHaveLength(1);
 
     await assertVisibleImagesLoaded(page, '#tab-gacha');
@@ -1334,12 +1448,14 @@ test.describe('Кото-Лапки / Three Cats Gacha — Mobile Portrait WebGL 
     await expect(page.locator('#tab-home')).toBeVisible();
     await expect(page.getByTestId('cat-home-stage')).toBeVisible();
     await waitForTabSettled(page, '#tab-home');
+    await assertCanvasVisible(page, '[data-testid="home-3d-canvas-slot"]');
+    await assertSecondaryStageActive(page, 'home');
     await assertVisibleImagesLoaded(page, '#tab-home');
     await assertHomeLayout(page);
     await assertNoRawTranslationKeys(page);
 
     // -----------------------------------------------------------------------
-    // Check 6 — 27-Cat Collection View + Filters + Portrait Verification (RU)
+    // Check 6 — 27-Cat Collection View + 3D Hero Stage + Filters + Portrait Verification (RU)
     // -----------------------------------------------------------------------
     await page.getByTestId('nav-collection').click();
     await expect(page.locator('#tab-collection')).toBeVisible();
@@ -1349,6 +1465,36 @@ test.describe('Кото-Лапки / Three Cats Gacha — Mobile Portrait WebGL 
     await expect(page.locator('[data-testid^="cat-card-"]')).toHaveCount(27);
     await expect(page.locator('.cozy-tile-prog').first()).toBeVisible();
     await waitForTabSettled(page, '#tab-collection');
+
+    await assertCanvasVisible(page, '[data-testid="collection-hero-3d-slot"]');
+    await assertSecondaryStageActive(page, 'collection');
+    const heroMetrics = await page.evaluate(() =>
+      window.__GAME_DEBUG__!.getCollectionSceneMetrics(),
+    );
+    expect(heroMetrics.catId).toBe('cat_tabby');
+    expect(heroMetrics.meshCount).toBeGreaterThan(0);
+
+    // Drag horizontally on the 3D hero stage to orbit & tap to pet, then confirm vertical scroll still works
+    const heroSlotBox = await page.getByTestId('collection-hero-3d-slot').boundingBox();
+    expect(heroSlotBox).not.toBeNull();
+    const hx = heroSlotBox!.x + heroSlotBox!.width * 0.5;
+    const hy = heroSlotBox!.y + heroSlotBox!.height * 0.5;
+    await page.mouse.move(hx, hy);
+    await page.mouse.down();
+    await page.mouse.move(hx + 60, hy, { steps: 6 });
+    await page.mouse.up();
+    await page.mouse.click(hx, hy);
+    await page.waitForTimeout(100);
+
+    const scrolledCollection = await page.evaluate(() => {
+      const el = document.querySelector('#tab-collection');
+      if (!el) return 0;
+      el.scrollTop = 120;
+      const actual = el.scrollTop;
+      el.scrollTop = 0;
+      return actual;
+    });
+    expect(scrolledCollection).toBeGreaterThan(0);
 
     await assertVisibleImagesLoaded(page, '#tab-collection');
     await assertCollectionLayout(page, 27);
@@ -1388,6 +1534,7 @@ test.describe('Кото-Лапки / Three Cats Gacha — Mobile Portrait WebGL 
 
     await page.getByTestId('nav-home').click();
     await waitForTabSettled(page, '#tab-home');
+    await assertSecondaryStageActive(page, 'home');
     await assertHomeLayout(page);
     await assertNoRawTranslationKeys(page);
 
@@ -1399,11 +1546,27 @@ test.describe('Кото-Лапки / Three Cats Gacha — Mobile Portrait WebGL 
     await page.getByTestId('nav-play').click();
     await expect(canvasLocator).toBeVisible();
     await waitForTabSettled(page, '#tab-play');
+    await page.waitForFunction(
+      () => {
+        const m = window.__GAME_DEBUG__!.getWebGLMetrics();
+        return !m.paused && m.drawCalls > 0 && m.width > 0;
+      },
+      null,
+      { polling: 50, timeout: 10_000 },
+    );
     const postReturnMetrics = await page.evaluate(() =>
       window.__GAME_DEBUG__!.getWebGLMetrics(),
     );
     expect(postReturnMetrics.drawCalls).toBeGreaterThan(0);
     expect(postReturnMetrics.width).toBeGreaterThan(0);
+    expect(postReturnMetrics.paused).toBe(false);
+    expect(postReturnMetrics.contextLost).toBe(false);
+    expect(postReturnMetrics.companionCats).toBeGreaterThanOrEqual(1);
+    const secondaryPausedOnPlay = await page.evaluate(() =>
+      window.__GAME_DEBUG__!.getSecondaryStageMetrics(),
+    );
+    expect(secondaryPausedOnPlay.isPaused).toBe(true);
+    expect(secondaryPausedOnPlay.contextLost).toBe(false);
 
     await assertPlayLayoutBounds(page, 'L1_EN');
     await assertNoRawTranslationKeys(page);
@@ -1420,6 +1583,7 @@ test.describe('Кото-Лапки / Three Cats Gacha — Mobile Portrait WebGL 
     expect(pageErrors).toEqual([]);
     expect(failedResponses, `HTTP >=400 responses: ${failedResponses.join(', ')}`).toEqual([]);
     expect(consoleErrors).toEqual([]);
+    expect(webglWarnings).toEqual([]);
   });
 
   test('interactive Cat Home switches homes, places furniture/scratcher/toy, pets roaming cats, toggles residents, exchanges coins for spins, and reflects bonuses in Play HUD', async ({
@@ -1515,6 +1679,28 @@ test.describe('Кото-Лапки / Three Cats Gacha — Mobile Portrait WebGL 
 
     const updatedSummaryText = await page.getByTestId('home-bonus-summary').innerText();
     expect(updatedSummaryText).not.toBe(initialSummaryText);
+
+    await assertCanvasVisible(page, '[data-testid="home-3d-canvas-slot"]');
+    await assertSecondaryStageActive(page, 'home');
+    await page.waitForFunction(
+      () => {
+        const m = window.__GAME_DEBUG__!.getHomeSceneMetrics();
+        return (
+          m.roomId === 'home_starlight_observatory' &&
+          m.slotActorCount >= 3 &&
+          m.residentCatCount >= 4 &&
+          m.drawCalls > 0
+        );
+      },
+      null,
+      { polling: 50, timeout: 10_000 },
+    );
+    const homeMetrics = await page.evaluate(() =>
+      window.__GAME_DEBUG__!.getHomeSceneMetrics(),
+    );
+    expect(homeMetrics.slotActorCount).toBeGreaterThanOrEqual(3);
+    expect(homeMetrics.residentCatCount).toBeGreaterThanOrEqual(4);
+    expect(homeMetrics.roomId).toBe('home_starlight_observatory');
 
     await assertVisibleImagesLoaded(page, '#tab-home');
     await assertHomeLayout(page);
@@ -1634,6 +1820,7 @@ test.describe('Кото-Лапки / Three Cats Gacha — Mobile Portrait WebGL 
         return (
           window.__GAME_DEBUG__!.areTexturesReady() &&
           m.drawCalls > 0 &&
+          m.companionCats >= 1 &&
           m.width > 0 &&
           m.height > 0
         );
@@ -1644,6 +1831,9 @@ test.describe('Кото-Лапки / Three Cats Gacha — Mobile Portrait WebGL 
 
     const snap = await page.evaluate(() => window.__GAME_DEBUG__!.getSnapshot());
     expect(snap.level.levelId).toBe(5);
+    const l5Metrics = await page.evaluate(() => window.__GAME_DEBUG__!.getWebGLMetrics());
+    expect(l5Metrics.drawCalls).toBeGreaterThan(0);
+    expect(l5Metrics.companionCats).toBeGreaterThanOrEqual(1);
     await expect(page.locator('[data-testid="hud-objectives"] .objective-pill')).toHaveCount(4);
     await expect(page.getByTestId('home-bonus-badge')).toBeVisible();
 
@@ -1653,6 +1843,7 @@ test.describe('Кото-Лапки / Three Cats Gacha — Mobile Portrait WebGL 
     await assertVisibleImagesLoaded(page, '#bottom-nav');
     await assertPlayLayoutBounds(page, 'L5_RU');
     await assertNoRawTranslationKeys(page);
+    await capturePng(page, '12_level5_board.png');
 
     // Switch to EN and re-verify Level 5 4-objective HUD + home-bonus-badge bounds
     await page.getByTestId('lang-toggle').click();
@@ -1722,11 +1913,13 @@ test.describe('Кото-Лапки / Three Cats Gacha — Mobile Portrait WebGL 
 
       await performTapTapSwap(page, nextMove![0], nextMove![1]);
       await page.waitForFunction(
-        () => window.__GAME_DEBUG__!.getFlipState().activeFlipCount === 0,
+        () =>
+          window.__GAME_DEBUG__!.getWebGLMetrics().isAnimating === false &&
+          window.__GAME_DEBUG__!.getFlipState().activeFlipCount === 0,
         null,
-        { polling: 50, timeout: 8_000 },
+        { polling: 40, timeout: 12_000 },
       );
-      await page.waitForTimeout(450);
+      await page.waitForTimeout(120);
     }
 
     const endSnap = await page.evaluate(() => window.__GAME_DEBUG__!.getSnapshot());

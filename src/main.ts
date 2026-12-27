@@ -1,16 +1,23 @@
 import { SimulatedYandexAdsAdapter } from './ads/simulatedYandexAdapter.ts';
-import { getCatAssets } from './assets/catAssets.ts';
 import { UI_ART_URLS } from './assets/uiAssets.ts';
 import { sfx } from './audio/sfx.ts';
 import { GAME_CONFIG } from './config.ts';
 import { findValidMoves } from './core/board.ts';
 import { createRng } from './core/rng.ts';
-import type { CellCoord, GameSnapshot, TileKind } from './core/types.ts';
+import type { CellCoord, GameSnapshot, Rarity, TileKind } from './core/types.ts';
 import { CAT_BY_ID } from './gacha/catalog.ts';
 import { t, type TranslationKey } from './i18n/index.ts';
 import {
   BoardScene3D,
+  CatHomeScene3D,
+  CollectionHero3D,
+  GachaScene3D,
+  getSharedSecondaryStage,
+  type CatHomeSceneMetrics,
+  type CollectionHeroMetrics,
   type FlipStateSnapshot,
+  type GachaSceneMetrics,
+  type SecondaryStageMetrics,
   type TileScreenRect,
   type WebGLMetrics,
 } from './render3d/index.ts';
@@ -19,7 +26,10 @@ import './styles.css';
 import { createAdOverlayPresenter } from './ui/AdOverlayModal.ts';
 import { renderCatDetailModal } from './ui/CatDetailModal.ts';
 import { CatHomeViewController } from './ui/CatHomeView.ts';
-import { renderCollectionView } from './ui/CollectionView.ts';
+import {
+  type FeaturedHeroState,
+  renderCollectionView,
+} from './ui/CollectionView.ts';
 import {
   type GachaDisplayMode,
   renderGachaView,
@@ -45,6 +55,10 @@ export interface GameDebugApi {
   setFlipHold(holdAtPi: boolean): void;
   setFastMode(enabled: boolean): void;
   getWebGLMetrics(): WebGLMetrics;
+  getSecondaryStageMetrics(): SecondaryStageMetrics;
+  getHomeSceneMetrics(): CatHomeSceneMetrics;
+  getGachaSceneMetrics(): GachaSceneMetrics;
+  getCollectionSceneMetrics(): CollectionHeroMetrics;
   areTexturesReady(): boolean;
   getBackSwatchRgbs(): Record<TileKind, [number, number, number]>;
   getRouletteState(): RouletteDebugState;
@@ -67,7 +81,7 @@ const parsedSeed =
   seedParam !== null && seedParam.trim() !== '' ? Number(seedParam) : NaN;
 const hasValidSeed = Number.isFinite(parsedSeed);
 const isFresh = urlParams.get('fresh') === '1';
-const isFastMode = urlParams.get('fast') === '1';
+let fastMode = urlParams.get('fast') === '1';
 
 const store = new GameStore({
   rng: hasValidSeed ? createRng(Math.trunc(parsedSeed)) : undefined,
@@ -136,7 +150,6 @@ const tabPlayEl = appRoot.querySelector<HTMLElement>('#tab-play')!;
 const playHudEl = appRoot.querySelector<HTMLElement>('#play-hud')!;
 const companionCatsLayerEl = appRoot.querySelector<HTMLElement>('#companion-cats-layer')!;
 const boardCanvasHostEl = appRoot.querySelector<HTMLElement>('#board-canvas-host')!;
-const energyTrailsLayerEl = appRoot.querySelector<HTMLElement>('#energy-trails-layer')!;
 const abilityDockEl = appRoot.querySelector<HTMLElement>('#ability-dock')!;
 const tabGachaEl = appRoot.querySelector<HTMLElement>('#tab-gacha')!;
 const gachaMachineHostEl = appRoot.querySelector<HTMLElement>('#gacha-machine-host')!;
@@ -153,7 +166,7 @@ const helpModalRootEl = appRoot.querySelector<HTMLElement>('#help-modal-root')!;
 const toastRootEl = appRoot.querySelector<HTMLElement>('#toast-root')!;
 
 const adAdapter = new SimulatedYandexAdsAdapter({
-  fastMode: isFastMode,
+  fastMode,
   presenter: createAdOverlayPresenter(
     adModalRootEl,
     () => store.getSnapshot().locale,
@@ -337,12 +350,86 @@ function buildHomeBonusToast(state: GameSnapshot): string {
   return t(locale, 'hud.homeBonusDetail', { summary: parts.join(' · ') });
 }
 
+const sharedStage = getSharedSecondaryStage();
+const catHomeScene3D = new CatHomeScene3D();
+const gachaScene3D = new GachaScene3D();
+const collectionHero3D = new CollectionHero3D();
+gachaScene3D.setFastMode(fastMode);
+
+sharedStage.registerController('home', catHomeScene3D);
+sharedStage.registerController('gacha', gachaScene3D);
+sharedStage.registerController('collection', collectionHero3D);
+
+let homeOverlayRafId: number | null = null;
+function stopHomeOverlaySync(): void {
+  if (homeOverlayRafId !== null) {
+    window.cancelAnimationFrame(homeOverlayRafId);
+    homeOverlayRafId = null;
+  }
+}
+
+function syncHomeProjectedOverlaysOnce(): void {
+  const stageEl = tabHomeEl.querySelector<HTMLElement>(
+    '[data-testid="cat-home-stage"]',
+  );
+  if (!stageEl) return;
+  const rect = stageEl.getBoundingClientRect();
+  const w = Math.floor(rect.width || stageEl.clientWidth || 0);
+  const h = Math.floor(rect.height || stageEl.clientHeight || 0);
+  const snap = store.getSnapshot();
+  const overlays = catHomeScene3D.getProjectedOverlays(w, h, snap.placedItems);
+  catHomeController.applyProjectedOverlays(tabHomeEl, overlays);
+}
+
+function startHomeOverlaySync(): void {
+  if (homeOverlayRafId !== null) return;
+  const tick = () => {
+    const snap = store.getSnapshot();
+    if (snap.activeTab !== 'home') {
+      homeOverlayRafId = null;
+      return;
+    }
+    syncHomeProjectedOverlaysOnce();
+    homeOverlayRafId = window.requestAnimationFrame(tick);
+  };
+  homeOverlayRafId = window.requestAnimationFrame(tick);
+}
+
+function mountHome3DStage(): void {
+  const homeSlotEl = tabHomeEl.querySelector<HTMLElement>(
+    '[data-testid="home-3d-canvas-slot"]',
+  );
+  if (!homeSlotEl) return;
+  sharedStage.activate('home', homeSlotEl);
+  syncHomeProjectedOverlaysOnce();
+  startHomeOverlaySync();
+}
+
+function mountCollection3DStage(hero: FeaturedHeroState): void {
+  collectionHero3D.syncState(hero);
+  const heroSlotEl = tabCollectionEl.querySelector<HTMLElement>(
+    '[data-testid="collection-hero-3d-slot"]',
+  );
+  if (!heroSlotEl) return;
+  sharedStage.activate('collection', heroSlotEl);
+  collectionHero3D.bindPointerEvents(heroSlotEl, () => {
+    sfx.playPetCat();
+  });
+}
+
 let gachaDisplayMode: GachaDisplayMode = 'machine';
 let isMachineAnimating = false;
 let machineAnimTimerId: number | null = null;
+let gachaPullSeq = 0;
+
+const RARITY_RANK: Record<Rarity, number> = {
+  common: 0,
+  rare: 1,
+  sr: 2,
+  ssr: 3,
+};
 
 let lastCompanionSignature = '';
-let companionCheerTimerId: number | null = null;
 
 function renderCompanionCats(state: GameSnapshot): void {
   const activeIds = state.equippedCatIds
@@ -352,89 +439,13 @@ function renderCompanionCats(state: GameSnapshot): void {
   if (sig === lastCompanionSignature) return;
   lastCompanionSignature = sig;
 
-  if (activeIds.length === 0) {
-    companionCatsLayerEl.innerHTML = '';
-    return;
-  }
+  // 3D companion cats now render inside BoardScene3D's top attic sill; keep DOM layer empty
+  companionCatsLayerEl.innerHTML = '';
 
-  companionCatsLayerEl.innerHTML = activeIds
-    .map((catId, idx) => {
-      const cat = CAT_BY_ID.get(catId)!;
-      const assets = getCatAssets(cat);
-      const posClass =
-        activeIds.length === 1
-          ? 'companion-cat--center'
-          : idx === 0
-            ? 'companion-cat--left'
-            : 'companion-cat--right';
-      return `
-        <div class="companion-cat ${posClass}" data-cat-id="${catId}">
-          <span class="companion-cat-aura companion-cat-aura--${cat.element}"></span>
-          <img class="companion-cat-img" src="${assets.characterUrl}" alt="" />
-        </div>
-      `;
-    })
-    .join('');
-}
-
-function cheerCompanionCats(): void {
-  const cats = companionCatsLayerEl.querySelectorAll<HTMLElement>('.companion-cat');
-  cats.forEach((el) => {
-    el.classList.remove('is-cheering');
-    void el.offsetWidth;
-    el.classList.add('is-cheering');
-  });
-  if (companionCheerTimerId !== null) {
-    window.clearTimeout(companionCheerTimerId);
-  }
-  companionCheerTimerId = window.setTimeout(() => {
-    companionCheerTimerId = null;
-    companionCatsLayerEl
-      .querySelectorAll<HTMLElement>('.companion-cat')
-      .forEach((el) => el.classList.remove('is-cheering'));
-  }, 750);
-}
-
-function spawnMatchEnergyTrails(steps: NonNullable<GameSnapshot['lastSwapResult']>['steps']): void {
-  const stageRect = energyTrailsLayerEl.getBoundingClientRect();
-  if (stageRect.width <= 0 || stageRect.height <= 0) return;
-
-  const companionNodes = companionCatsLayerEl.querySelectorAll<HTMLElement>('.companion-cat');
-  const maxOrbs = 6;
-  let emitted = 0;
-
-  for (const step of steps) {
-    for (const cleared of step.clearedTiles) {
-      if (emitted >= maxOrbs) return;
-      const cellRect = boardScene.getTileScreenRect(cleared.coord.row, cleared.coord.col);
-      if (!cellRect) continue;
-
-      let targetX = stageRect.width * 0.5;
-      let targetY = 18;
-      if (companionNodes.length > 0) {
-        const chosen = companionNodes[emitted % companionNodes.length].getBoundingClientRect();
-        targetX = chosen.left + chosen.width * 0.5 - stageRect.left;
-        targetY = chosen.top + chosen.height * 0.55 - stageRect.top;
-      }
-
-      emitted++;
-
-      const startX = cellRect.x + cellRect.width * 0.5 - stageRect.left;
-      const startY = cellRect.y + cellRect.height * 0.5 - stageRect.top;
-      const dx = targetX - startX;
-      const dy = targetY - startY;
-
-      const orb = document.createElement('span');
-      orb.className = `energy-trail-orb energy-trail-orb--${cleared.tile.kind}`;
-      orb.style.left = `${startX.toFixed(1)}px`;
-      orb.style.top = `${startY.toFixed(1)}px`;
-      orb.style.setProperty('--dx', `${dx.toFixed(1)}px`);
-      orb.style.setProperty('--dy', `${dy.toFixed(1)}px`);
-      orb.style.animationDelay = `${(emitted * 45).toFixed(0)}ms`;
-      energyTrailsLayerEl.appendChild(orb);
-      window.setTimeout(() => orb.remove(), 920);
-    }
-  }
+  const elements = activeIds.map(
+    (catId) => CAT_BY_ID.get(catId)?.element ?? 'sun',
+  );
+  boardScene.syncCompanionCats(activeIds, elements);
 }
 
 function triggerGachaPull(count: 1 | 10): void {
@@ -451,7 +462,28 @@ function triggerGachaPull(count: 1 | 10): void {
     store.pull(count);
     // Immediately settle hidden wheel so state stays consistent if user switches mode
     rouletteWheel.settleImmediate();
-    renderGachaSection(store.getSnapshot());
+
+    const snapAfterPull = store.getSnapshot();
+    const topPull = snapAfterPull.lastPulls.reduce(
+      (best, cur) =>
+        !best || RARITY_RANK[cur.rarity] > RARITY_RANK[best.rarity] ? cur : best,
+      snapAfterPull.lastPulls[0],
+    );
+    const highestRarity: Rarity = topPull?.rarity ?? 'common';
+    const previewItemId = topPull?.item.id ?? null;
+    const element = topPull?.cat?.element;
+
+    gachaPullSeq += 1;
+    gachaScene3D.setFastMode(fastMode);
+    gachaScene3D.playPullAnimation({
+      pullSeq: gachaPullSeq,
+      count,
+      highestRarity,
+      element,
+      previewItemId,
+    });
+
+    renderGachaSection(snapAfterPull);
     if (machineAnimTimerId !== null) {
       window.clearTimeout(machineAnimTimerId);
     }
@@ -462,7 +494,7 @@ function triggerGachaPull(count: 1 | 10): void {
       const topRarity = snap.lastPulls[0]?.rarity ?? 'common';
       sfx.playReveal(topRarity);
       renderGachaSection(snap);
-    }, isFastMode ? 220 : 1100);
+    }, fastMode ? 420 : 1350);
     return;
   }
 
@@ -475,6 +507,11 @@ function renderGachaSection(state: GameSnapshot): void {
       ? rouletteWheel.isSpinning()
       : isMachineAnimating;
   rouletteWheelHostEl.classList.toggle('is-hidden', gachaDisplayMode !== 'wheel');
+
+  const crankPos =
+    gachaDisplayMode === 'machine'
+      ? gachaScene3D.getCrankScreenPercent()
+      : undefined;
 
   renderGachaView(
     {
@@ -500,8 +537,18 @@ function renderGachaSection(state: GameSnapshot): void {
       onModeChange: (nextMode) => {
         if (nextMode === gachaDisplayMode) return;
         gachaDisplayMode = nextMode;
-        if (nextMode === 'machine' && rouletteWheel.isSpinning()) {
-          rouletteWheel.settleImmediate();
+        if (nextMode === 'machine') {
+          if (rouletteWheel.isSpinning()) {
+            rouletteWheel.settleImmediate();
+          }
+        } else {
+          if (machineAnimTimerId !== null) {
+            window.clearTimeout(machineAnimTimerId);
+            machineAnimTimerId = null;
+          }
+          isMachineAnimating = false;
+          gachaScene3D.resetReveal();
+          sharedStage.setPaused(true);
         }
         renderGachaSection(store.getSnapshot());
       },
@@ -510,12 +557,25 @@ function renderGachaSection(state: GameSnapshot): void {
       },
     },
     gachaDisplayMode,
+    crankPos,
   );
+
+  if (state.activeTab === 'gacha' && gachaDisplayMode === 'machine') {
+    const gachaSlotEl = gachaMachineHostEl.querySelector<HTMLElement>(
+      '[data-testid="gacha-3d-canvas-slot"]',
+    );
+    if (gachaSlotEl) {
+      gachaScene3D.setFastMode(fastMode);
+      sharedStage.activate('gacha', gachaSlotEl);
+    }
+  } else if (state.activeTab === 'gacha') {
+    sharedStage.setPaused(true);
+  }
 }
 
 const rouletteWheel = new RouletteWheel(rouletteWheelHostEl, {
   locale: initialSnapshot.locale,
-  fastMode: isFastMode,
+  fastMode,
   onSliceTick: () => {
     sfx.playRouletteTick();
   },
@@ -602,11 +662,19 @@ function render(state: GameSnapshot): void {
   previousClearedIds = [...state.clearedLevelIds];
   previousCoins = state.coins;
 
-  // Settle any active roulette spin immediately when leaving tab-gacha
+  // Settle any active roulette spin or gacha machine reveal when leaving tab-gacha
   const leavingGacha =
     lastActiveTab === 'gacha' && state.activeTab !== 'gacha';
-  if (leavingGacha && rouletteWheel.isSpinning()) {
-    rouletteWheel.settleImmediate();
+  if (leavingGacha) {
+    if (rouletteWheel.isSpinning()) {
+      rouletteWheel.settleImmediate();
+    }
+    if (machineAnimTimerId !== null) {
+      window.clearTimeout(machineAnimTimerId);
+      machineAnimTimerId = null;
+      isMachineAnimating = false;
+    }
+    gachaScene3D.resetReveal();
   }
 
   // Trigger roulette spin when a new spinId arrives
@@ -640,6 +708,15 @@ function render(state: GameSnapshot): void {
     state.activeTab !== 'collection',
   );
 
+  // Manage 2-context WebGL lifecycle: pause inactive contexts cleanly
+  boardScene.setPaused(state.activeTab !== 'play');
+  if (state.activeTab !== 'home') {
+    stopHomeOverlaySync();
+  }
+  if (state.activeTab === 'play') {
+    sharedStage.setPaused(true);
+  }
+
   if (returningToPlay) {
     boardScene.resize();
     window.requestAnimationFrame(() => boardScene.resize());
@@ -661,8 +738,23 @@ function render(state: GameSnapshot): void {
     if (steps && steps.length > 0) {
       const totalCleared = steps.reduce((acc, s) => acc + s.clearedCount, 0);
       sfx.playMatch(steps.length, totalCleared);
-      spawnMatchEnergyTrails(steps);
-      cheerCompanionCats();
+
+      const orbSources: Array<{ row: number; col: number; kind: TileKind }> = [];
+      let dominantKind: TileKind | undefined;
+      for (const step of steps) {
+        for (const cleared of step.clearedTiles) {
+          if (!dominantKind) dominantKind = cleared.tile.kind;
+          orbSources.push({
+            row: cleared.coord.row,
+            col: cleared.coord.col,
+            kind: cleared.tile.kind,
+          });
+        }
+      }
+      if (orbSources.length > 0) {
+        boardScene.spawnMatchEnergyOrbs(orbSources);
+      }
+      boardScene.triggerCompanionCheer(dominantKind);
     }
     scheduleIdleHint();
   }
@@ -706,6 +798,15 @@ function render(state: GameSnapshot): void {
     onActivateAbility: (catId) => {
       if (store.activateCatAbility(catId)) {
         sfx.playSkill();
+        const snap = store.getSnapshot();
+        const activeIds = snap.equippedCatIds
+          .filter((id) => Boolean(id && CAT_BY_ID.has(id) && snap.collection[id]))
+          .slice(0, 2);
+        const catIndex = activeIds.indexOf(catId);
+        const catElement = CAT_BY_ID.get(catId)?.element;
+        if (catIndex !== -1) {
+          boardScene.triggerCompanionSkill(catIndex, catElement);
+        }
       }
     },
     onOpenCollection: () => store.setActiveTab('collection'),
@@ -719,29 +820,38 @@ function render(state: GameSnapshot): void {
 
   if (state.activeTab === 'home') {
     const prevScroll = tabHomeEl.scrollTop;
+    catHomeScene3D.syncState(state);
     catHomeController.render(tabHomeEl, state, {
       onEquipHome: (homeId) => {
         if (store.equipHome(homeId)) sfx.playPlaceItem();
       },
       onPlaceItem: (slotId, itemId) => {
-        if (store.placeHomeItem(slotId, itemId)) sfx.playPlaceItem();
+        if (store.placeHomeItem(slotId, itemId)) {
+          sfx.playPlaceItem();
+          catHomeScene3D.triggerSlotInteract(slotId);
+        }
       },
       onRemoveItem: (slotId) => {
         if (store.removeHomeItem(slotId)) sfx.playTap();
       },
       onMoveItem: (fromSlotId, toSlotId) => {
-        if (store.moveHomeItem(fromSlotId, toSlotId)) sfx.playPlaceItem();
+        if (store.moveHomeItem(fromSlotId, toSlotId)) {
+          sfx.playPlaceItem();
+          catHomeScene3D.triggerSlotInteract(toSlotId);
+        }
       },
       onSetResidentCats: (catIds) => {
         if (store.setResidentCats(catIds)) sfx.playTap();
       },
-      onPetCat: () => {
+      onPetCat: (catId) => {
         sfx.playPetCat();
+        catHomeScene3D.triggerPetCat(catId);
         const key = PET_TOAST_KEYS[petToastIndex % PET_TOAST_KEYS.length];
         petToastIndex++;
         showToast(t(store.getSnapshot().locale, key));
       },
       onGoToGacha: () => store.setActiveTab('gacha'),
+      onViewRendered: () => mountHome3DStage(),
     });
     tabHomeEl.scrollTop = prevScroll;
   }
@@ -764,6 +874,7 @@ function render(state: GameSnapshot): void {
         openLoreCatId = catId;
         renderOverlays(store.getSnapshot());
       },
+      onViewRendered: (hero) => mountCollection3DStage(hero),
     });
     tabCollectionEl.scrollTop = prevScroll;
   }
@@ -807,10 +918,16 @@ window.__GAME_DEBUG__ = {
   getFlipState: (): FlipStateSnapshot => boardScene.getFlipState(),
   setFlipHold: (holdAtPi: boolean) => boardScene.setFlipHold(holdAtPi),
   setFastMode: (enabled: boolean) => {
+    fastMode = enabled;
     adAdapter.setFastMode(enabled);
     rouletteWheel.setFastMode(enabled);
+    gachaScene3D.setFastMode(enabled);
   },
   getWebGLMetrics: () => boardScene.getWebGLMetrics(),
+  getSecondaryStageMetrics: () => sharedStage.getMetrics(),
+  getHomeSceneMetrics: () => catHomeScene3D.getMetrics(),
+  getGachaSceneMetrics: () => gachaScene3D.getMetrics(),
+  getCollectionSceneMetrics: () => collectionHero3D.getMetrics(),
   areTexturesReady: () => boardScene.areTexturesReady(),
   getBackSwatchRgbs: () => boardScene.getBackSwatchRgbs(),
   getRouletteState: () => rouletteWheel.getState(),

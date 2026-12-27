@@ -16,7 +16,8 @@ export type ModelCategory =
   | 'scratcher'
   | 'toy'
   | 'home'
-  | 'gacha_capsule';
+  | 'gacha_capsule'
+  | 'gacha_machine';
 
 export interface ModelAssetDescriptor {
   id: string;
@@ -157,6 +158,16 @@ REGISTRY.set('gacha_capsule', {
   expectedClips: ['drop', 'wobble', 'open'],
 });
 
+// Gacha Machine
+REGISTRY.set('gacha_machine', {
+  id: 'gacha_machine',
+  category: 'gacha_machine',
+  glbUrl: './models/gacha/gacha_machine.glb',
+  status: 'planned',
+  targetHeightUnits: 2.6,
+  expectedClips: ['idle', 'crank', 'dispense'],
+});
+
 export function getModelDescriptor(id: string): ModelAssetDescriptor | null {
   return REGISTRY.get(id) ?? null;
 }
@@ -177,6 +188,14 @@ export function getAllModelDescriptors(): ModelAssetDescriptor[] {
 
 export function hasReady3DModel(id: string): boolean {
   return REGISTRY.get(id)?.status === 'ready';
+}
+
+export function isUsingPlaceholder3D(id: string): boolean {
+  return !hasReady3DModel(id);
+}
+
+export function getModelClipNames(id: string): readonly string[] {
+  return REGISTRY.get(id)?.expectedClips ?? [];
 }
 
 export function registerGlbModel(
