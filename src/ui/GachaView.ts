@@ -11,6 +11,7 @@ import type {
 } from '../core/types.ts';
 import { getEffectiveSpinCoinCost } from '../home/bonuses.ts';
 import { t, type Locale, type TranslationKey } from '../i18n/index.ts';
+import { icon, renderCozyRibbonBanner } from './icons.ts';
 
 export type GachaDisplayMode = 'machine' | 'wheel';
 
@@ -179,13 +180,7 @@ export function renderGachaMachineStage(
       data-testid="gacha-machine-stage"
       style="background-image: url('${UI_ART_URLS.gachaMachineRoomBg}')"
     >
-      <div class="cozy-ribbon-banner cozy-ribbon-banner--gacha">
-        <span class="ribbon-ear ribbon-ear--left" aria-hidden="true"></span>
-        <span class="ribbon-ear ribbon-ear--right" aria-hidden="true"></span>
-        <span class="ribbon-paw" aria-hidden="true">🐾</span>
-        <span class="ribbon-text">${escapeHtml(t(locale, 'nav.gacha'))}</span>
-        <span class="ribbon-paw" aria-hidden="true">🐾</span>
-      </div>
+      ${renderCozyRibbonBanner(t(locale, 'nav.gacha'), 'gacha')}
 
       <button
         type="button"
@@ -193,7 +188,10 @@ export function renderGachaMachineStage(
         data-testid="gacha-lever-btn"
         aria-label="${escapeHtml(t(locale, 'gacha.pullLeverHint'))}"
         title="${escapeHtml(t(locale, 'gacha.pullLeverHint'))}"
-      ></button>
+      >
+        <span class="gacha-lever-ring" aria-hidden="true"></span>
+        <span class="gacha-lever-glint" aria-hidden="true">${icon('sparkle', 16)}</span>
+      </button>
 
       ${
         isAnimating
@@ -205,7 +203,7 @@ export function renderGachaMachineStage(
               <div class="gacha-capsule-caption">${escapeHtml(t(locale, 'gacha.capsuleOpening'))}</div>
             </div>
           `
-          : `<div class="gacha-machine-hint">${escapeHtml(t(locale, 'gacha.pullLeverHint'))}</div>`
+          : ''
       }
     </div>
   `;
@@ -389,7 +387,7 @@ export function renderGachaView(
         role="tab"
         aria-selected="${mode === 'machine' ? 'true' : 'false'}"
       >
-        🎁 ${escapeHtml(t(locale, 'gacha.modeMachine'))}
+        ${icon('machine', 15)} <span>${escapeHtml(t(locale, 'gacha.modeMachine'))}</span>
       </button>
       <button
         type="button"
@@ -398,11 +396,11 @@ export function renderGachaView(
         role="tab"
         aria-selected="${mode === 'wheel' ? 'true' : 'false'}"
       >
-        🎡 ${escapeHtml(t(locale, 'gacha.modeWheel'))}
+        ${icon('wheel', 15)} <span>${escapeHtml(t(locale, 'gacha.modeWheel'))}</span>
       </button>
     </div>
 
-    <section class="panel-card gacha-actions-card gacha-actions-card--cozy">
+    <section class="gacha-actions-card gacha-actions-card--cozy">
       <div class="pull-buttons-row pull-buttons-row--cozy">
         <button
           type="button"
@@ -411,7 +409,7 @@ export function renderGachaView(
           ${canPull1 ? '' : 'disabled'}
         >
           <span class="btn-cozy-title">${escapeHtml(t(locale, 'gacha.pull1Cozy'))}</span>
-          <span class="btn-cozy-sub">★ ${cost1}</span>
+          <span class="btn-cozy-sub">${icon('star', 13)} ${cost1}</span>
         </button>
         <div class="pull-10-wrap">
           <span class="pull-best-badge">${escapeHtml(t(locale, 'gacha.bestValue'))}</span>
@@ -422,7 +420,7 @@ export function renderGachaView(
             ${canPull10 ? '' : 'disabled'}
           >
             <span class="btn-cozy-title">${escapeHtml(t(locale, 'gacha.pull10Cozy'))}</span>
-            <span class="btn-cozy-sub">★ ${cost10}</span>
+            <span class="btn-cozy-sub">${icon('star', 13)} ${cost10}</span>
           </button>
         </div>
       </div>
@@ -432,7 +430,7 @@ export function renderGachaView(
         class="btn-yandex-ad"
         data-testid="watch-ad-spin-btn"
       >
-        <span class="ad-badge-y" aria-hidden="true">▶</span>
+        ${icon('playAd', 20)}
         <span>${escapeHtml(t(locale, 'gacha.watchAdSpin', { count: GAME_CONFIG.gacha.spinsPerAd }))}</span>
       </button>
 
@@ -442,7 +440,7 @@ export function renderGachaView(
         data-testid="buy-spin-coins-btn"
         ${canBuySpinWithCoins ? '' : 'disabled'}
       >
-        <span class="coin-glyph" aria-hidden="true">🐟</span>
+        ${icon('fish', 16)}
         <span>${escapeHtml(
           t(locale, 'gacha.buySpinCoins', {
             cost: coinSpinCost,
@@ -482,7 +480,7 @@ export function renderGachaView(
           ${escapeHtml(t(locale, 'gacha.pitySSR', { count: remainingSSR }))}
         </div>
         <div class="pity-pill pity-pill--spins" data-testid="gacha-spins">
-          <span class="ticket-glyph" aria-hidden="true">★</span>
+          ${icon('star', 13)}
           ${escapeHtml(t(locale, 'hud.spins'))}: <strong>${state.spins}</strong>
         </div>
       </div>

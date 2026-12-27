@@ -370,64 +370,65 @@ export class BoardScene3D {
     glowMesh.position.set(0, 0, -0.425);
     this.boardGroup.add(glowMesh);
 
-    // Outer rounded warm carved honey-wood tray frame matching cozy attic aesthetic (8.32 x 8.32)
-    const trayGeo = new RoundedBoxGeometry(boardW + 0.32, boardH + 0.32, 0.24, 4, 0.20);
+    // Outer rounded warm carved walnut-honey wood tray frame matching cozy attic aesthetic (8.32 x 8.32)
+    const trayGeo = new RoundedBoxGeometry(boardW + 0.36, boardH + 0.36, 0.28, 4, 0.22);
     const trayMat = new THREE.MeshPhysicalMaterial({
-      color: new THREE.Color('#dfa36a'),
-      roughness: 0.42,
-      metalness: 0.02,
-      clearcoat: 0.30,
-      clearcoatRoughness: 0.26,
-      sheen: 0.14,
-      sheenRoughness: 0.42,
-      sheenColor: new THREE.Color('#ffe2be'),
-      specularIntensity: 0.56,
-      specularColor: new THREE.Color('#fff2dc'),
-      envMapIntensity: 0.42,
+      color: new THREE.Color('#c8854c'),
+      roughness: 0.46,
+      metalness: 0.03,
+      clearcoat: 0.32,
+      clearcoatRoughness: 0.24,
+      sheen: 0.16,
+      sheenRoughness: 0.44,
+      sheenColor: new THREE.Color('#ffdcb0'),
+      specularIntensity: 0.58,
+      specularColor: new THREE.Color('#fff0d2'),
+      envMapIntensity: 0.44,
     });
     const trayMesh = new THREE.Mesh(trayGeo, trayMat);
-    trayMesh.position.set(0, 0, -0.30);
+    trayMesh.position.set(0, 0, -0.31);
     this.boardGroup.add(trayMesh);
 
-    // Subtle warm luminous rim accent framing the inner espresso bed
-    const rimAccentGeo = new RoundedBoxGeometry(boardW + 0.16, boardH + 0.16, 0.04, 3, 0.15);
-    const rimAccentMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color('#f0d5c8'),
-      transparent: true,
-      opacity: 0.22,
-      depthWrite: false,
+    // Subtle warm carved inner wood molding bevel around the recessed espresso-walnut bed
+    const rimAccentGeo = new RoundedBoxGeometry(boardW + 0.19, boardH + 0.19, 0.06, 3, 0.16);
+    const rimAccentMat = new THREE.MeshPhysicalMaterial({
+      color: new THREE.Color('#e8c196'),
+      roughness: 0.38,
+      metalness: 0.04,
+      clearcoat: 0.28,
+      envMapIntensity: 0.36,
     });
     const rimAccentMesh = new THREE.Mesh(rimAccentGeo, rimAccentMat);
-    rimAccentMesh.position.set(0, 0, -0.195);
+    rimAccentMesh.position.set(0, 0, -0.205);
     this.boardGroup.add(rimAccentMesh);
 
     // Inner recessed neutral dark espresso-cocoa bed so all 5 paw palettes pop clearly
     const innerGeo = new RoundedBoxGeometry(boardW + 0.10, boardH + 0.10, 0.08, 3, 0.13);
     const innerMat = new THREE.MeshPhysicalMaterial({
-      color: new THREE.Color('#2b211f'),
-      roughness: 0.74,
+      color: new THREE.Color('#2f221d'),
+      roughness: 0.72,
       metalness: 0.01,
       clearcoat: 0.06,
-      clearcoatRoughness: 0.42,
+      clearcoatRoughness: 0.40,
       envMapIntensity: 0.18,
     });
     const innerMesh = new THREE.Mesh(innerGeo, innerMat);
-    innerMesh.position.set(0, 0, -0.20);
+    innerMesh.position.set(0, 0, -0.195);
     this.boardGroup.add(innerMesh);
 
-    // Alternating neutral espresso-cocoa cell sockets + grounded contact shadow discs
+    // Alternating warm dark walnut cell sockets + grounded contact shadow discs
     const socketGeo = new RoundedBoxGeometry(0.86, 0.86, 0.024, 2, 0.15);
     const socketMatEven = new THREE.MeshPhysicalMaterial({
-      color: new THREE.Color('#3b2e2b'),
-      roughness: 0.68,
+      color: new THREE.Color('#3f2f29'),
+      roughness: 0.66,
       metalness: 0.01,
       clearcoat: 0.08,
       clearcoatRoughness: 0.38,
       envMapIntensity: 0.18,
     });
     const socketMatOdd = new THREE.MeshPhysicalMaterial({
-      color: new THREE.Color('#332724'),
-      roughness: 0.68,
+      color: new THREE.Color('#352721'),
+      roughness: 0.66,
       metalness: 0.01,
       clearcoat: 0.08,
       clearcoatRoughness: 0.38,

@@ -9,6 +9,7 @@ import {
 import type { GameSnapshot, TileKind } from '../core/types.ts';
 import { CAT_BY_ID } from '../gacha/catalog.ts';
 import { t, type TranslationKey } from '../i18n/index.ts';
+import { icon } from './icons.ts';
 
 export interface TopHeaderActions {
   onSelectLevel: (levelId: number) => void;
@@ -83,7 +84,7 @@ export function renderTopHeader(
         data-testid="header-coins"
         title="${escapeHtml(t(locale, 'hud.coins'))}"
       >
-        <span class="coin-glyph" aria-hidden="true">🐟</span>
+        ${icon('fish', 16, 'coin-glyph-svg')}
         <span class="coins-count">${state.coins}</span>
       </button>
       <button
@@ -92,7 +93,7 @@ export function renderTopHeader(
         data-testid="header-spins"
         title="${escapeHtml(t(locale, 'hud.spins'))}"
       >
-        <span class="ticket-glyph" aria-hidden="true">★</span>
+        ${icon('star', 16, 'ticket-glyph-svg')}
         <span class="spins-count">${state.spins}</span>
       </button>
       <button
@@ -249,7 +250,7 @@ export function renderPlayHud(
           aria-label="${escapeHtml(t(locale, 'hud.hint'))}"
           ${state.level.status !== 'playing' ? 'disabled' : ''}
         >
-          💡
+          ${icon('hint', 17)}
         </button>
         <button
           type="button"
@@ -258,7 +259,8 @@ export function renderPlayHud(
           title="${escapeHtml(t(locale, 'hud.shuffle'))}"
           ${state.level.status !== 'playing' ? 'disabled' : ''}
         >
-          ${escapeHtml(t(locale, 'hud.shuffle'))}
+          ${icon('shuffle', 13)}
+          <span>${escapeHtml(t(locale, 'hud.shuffle'))}</span>
         </button>
         <button
           type="button"
@@ -266,7 +268,8 @@ export function renderPlayHud(
           data-testid="restart-btn"
           title="${escapeHtml(t(locale, 'hud.restart'))}"
         >
-          ${escapeHtml(t(locale, 'hud.restart'))}
+          ${icon('restart', 13)}
+          <span>${escapeHtml(t(locale, 'hud.restart'))}</span>
         </button>
         <button
           type="button"
@@ -275,7 +278,7 @@ export function renderPlayHud(
           title="${escapeHtml(t(locale, 'hud.help'))}"
           aria-label="${escapeHtml(t(locale, 'hud.help'))}"
         >
-          ?
+          ${icon('help', 16)}
         </button>
       </div>
     </div>
@@ -388,7 +391,7 @@ export function renderAbilityDock(
 
   container.innerHTML = `
     <div class="ability-dock-header">
-      <span class="ability-dock-title">⭐ ${escapeHtml(t(locale, 'hud.catPower'))}</span>
+      <span class="ability-dock-title">${icon('star', 14)} ${escapeHtml(t(locale, 'hud.catPower'))}</span>
       <span class="ability-power-track" aria-hidden="true">
         <span class="ability-power-fill" style="width: ${powerPct}%"></span>
       </span>

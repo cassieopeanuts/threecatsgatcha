@@ -4741,3 +4741,409 @@ button {
 .cozy-mini-btn--lore {
   background: #f6e7d4;
 }
+
+/* ============================================================================
+   CRAFT POLISH PASS — Zero-Emoji SVG Icons, Sculpted Banners, Warm Wood Chrome
+   ============================================================================ */
+
+/* Inline cohesive storybook SVG icon container */
+.cozy-ico {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  line-height: 0;
+  vertical-align: middle;
+}
+
+.cozy-ico svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+/* Warm storybook top header */
+.top-header {
+  background: linear-gradient(180deg, #fff8ee 0%, #f4dcc0 100%);
+  border-bottom: 2px solid #cfa073;
+  box-shadow:
+    0 2px 0 rgba(168, 114, 68, 0.28),
+    0 6px 14px rgba(91, 49, 31, 0.10);
+  padding: 6px 6px;
+}
+
+.header-controls {
+  gap: 3px;
+}
+
+.brand-title {
+  color: #4f2a15;
+  font-size: clamp(0.7rem, 2.9vw, 0.84rem);
+}
+
+.level-select {
+  background: linear-gradient(180deg, #fffaf2 0%, #f5e2c9 100%);
+  border: 1.8px solid #be8757;
+  color: #4f2a15;
+  box-shadow: 0 2px 0 #9b683d;
+  max-width: 92px;
+  padding: 0 4px 0 7px;
+}
+
+.coins-pill {
+  background: linear-gradient(180deg, #eef9ff 0%, #cbeaff 100%);
+  border: 1.8px solid #68aad6;
+  box-shadow: 0 2px 0 #4d8cb8;
+  gap: 4px;
+}
+
+.spins-pill {
+  background: linear-gradient(180deg, #fff9dd 0%, #ffe69d 100%);
+  border: 1.8px solid #dca53c;
+  box-shadow: 0 2px 0 #bc8422;
+  gap: 4px;
+}
+
+.lang-btn {
+  background: linear-gradient(180deg, #fffaf3 0%, #f3e0ca 100%);
+  border: 1.8px solid #c38f62;
+  box-shadow: 0 2px 0 #9c6a40;
+}
+
+/* Warm cream-and-honey-wood bottom navigation dock */
+.bottom-nav {
+  background: linear-gradient(180deg, #fff6ea 0%, #f2d9be 100%);
+  border-top: 2px solid #cfa073;
+  box-shadow: 0 -4px 16px rgba(91, 49, 31, 0.12);
+  padding: 5px 8px 6px;
+}
+
+.nav-btn {
+  color: #7c4d2e;
+  border-radius: 15px;
+  gap: 2px;
+  transition: transform 140ms ease, background 140ms ease, box-shadow 140ms ease;
+}
+
+.nav-btn .nav-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  filter: drop-shadow(0 2px 3px rgba(90, 49, 25, 0.18));
+  transition: transform 160ms cubic-bezier(0.22, 1.35, 0.36, 1);
+}
+
+.nav-btn.is-active {
+  background: linear-gradient(180deg, #ffedf2 0%, #ffd2df 100%);
+  border: 1.5px solid #df8ea6;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.8),
+    0 2px 0 rgba(190, 98, 126, 0.32);
+  color: #8f2d4f;
+}
+
+.nav-btn.is-active .nav-icon {
+  transform: translateY(-2px) scale(1.06);
+}
+
+.nav-btn.is-active .nav-label {
+  color: #8f2d4f;
+  font-weight: 900;
+}
+
+/* Sculpted SVG Cat-Ear Storybook Ribbon Banner */
+.cozy-svg-banner {
+  position: relative;
+  width: 244px;
+  height: 58px;
+  align-self: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  filter: drop-shadow(0 4px 8px rgba(74, 43, 29, 0.22));
+  z-index: 4;
+}
+
+.cozy-svg-banner-bg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.cozy-svg-banner-text {
+  position: relative;
+  z-index: 2;
+  margin-top: 6px;
+  font-size: 1.06rem;
+  font-weight: 900;
+  letter-spacing: 0.015em;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.8);
+  line-height: 1;
+}
+
+/* Play HUD SVG button alignment & warmer glowing paw-charge bar */
+.tab-play .play-hud {
+  background: linear-gradient(180deg, rgba(255, 246, 232, 0.82) 0%, rgba(244, 217, 186, 0.64) 100%);
+  border-bottom: 1.8px solid rgba(173, 117, 68, 0.45);
+}
+
+.hud-action-btn {
+  background: linear-gradient(180deg, #fffaf2 0%, #f2ddc3 100%);
+  border: 1.6px solid #be8757;
+  color: #4f2a15;
+  box-shadow: 0 2px 0 #9a673c;
+  gap: 3px;
+}
+
+.hud-paw-charge-mini {
+  background: linear-gradient(180deg, rgba(112, 66, 39, 0.72) 0%, rgba(84, 47, 27, 0.78) 100%);
+  border: 1.5px solid #e6ba86;
+  box-shadow:
+    inset 0 1px 2px rgba(42, 20, 10, 0.45),
+    0 1px 0 rgba(255, 255, 255, 0.45);
+}
+
+.ability-dock-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* Cozy seated kitten portrait framing inside Play Dock */
+.ability-portrait-frame {
+  padding: 2px;
+  border-width: 1.8px;
+}
+
+.ability-portrait-img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: bottom center;
+}
+
+.ability-slot--empty {
+  background: linear-gradient(180deg, rgba(255, 250, 243, 0.78) 0%, rgba(246, 228, 204, 0.72) 100%);
+  border: 1.8px dashed #c7956a;
+  color: #7d4e2d;
+}
+
+/* Gacha Machine: subtle warm golden glow halo (NO dashed debug oval!) */
+.gacha-machine-stage {
+  padding: 10px 10px 10px;
+  max-height: 468px;
+}
+
+.gacha-actions-card--cozy {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+  padding: 2px 2px 10px;
+  gap: 8px;
+}
+
+.gacha-lever-hotspot {
+  left: 56%;
+  top: 58%;
+  width: 11%;
+  height: 14%;
+  border: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.gacha-lever-hotspot.is-ready {
+  animation: none !important;
+}
+
+.gacha-lever-ring {
+  position: absolute;
+  width: 34px;
+  height: 34px;
+  border-radius: 999px;
+  background: radial-gradient(circle, rgba(255, 238, 150, 0.45) 0%, rgba(255, 204, 80, 0.14) 55%, transparent 75%);
+  border: 2px solid rgba(255, 244, 198, 0.85);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.gacha-lever-hotspot.is-ready .gacha-lever-ring {
+  opacity: 1;
+  animation: cozyLeverHalo 1.9s ease-in-out infinite;
+}
+
+.gacha-lever-glint {
+  position: absolute;
+  top: -2px;
+  right: -2px;
+  opacity: 0;
+  pointer-events: none;
+  filter: drop-shadow(0 0 6px rgba(255, 230, 120, 0.95));
+}
+
+.gacha-lever-hotspot.is-ready .gacha-lever-glint {
+  opacity: 1;
+  animation: cozyGlintTwinkle 1.6s ease-in-out infinite;
+}
+
+@keyframes cozyLeverHalo {
+  0%,
+  100% {
+    transform: scale(0.86);
+    opacity: 0.72;
+  }
+  50% {
+    transform: scale(1.18);
+    opacity: 0.25;
+  }
+}
+
+@keyframes cozyGlintTwinkle {
+  0%,
+  100% {
+    transform: scale(0.75) rotate(0deg);
+    opacity: 0.55;
+  }
+  50% {
+    transform: scale(1.12) rotate(18deg);
+    opacity: 1;
+  }
+}
+
+/* Remove clunky outer card box around Gacha summon buttons so they float over sunlit wood */
+
+.gacha-mode-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+}
+
+.btn-cozy-summon {
+  border-radius: 999px;
+  min-height: 54px;
+}
+
+.btn-cozy-sub {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+}
+
+.btn-yandex-ad {
+  border-radius: 999px;
+  background: linear-gradient(180deg, #ffe65a 0%, #ffc41e 100%);
+  border: 2px solid #d49612;
+  color: #3e2212;
+  box-shadow:
+    0 4px 0 #b07a0e,
+    inset 0 2px 0 rgba(255, 255, 255, 0.65);
+}
+
+.btn-coin-exchange {
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.pity-pill--spins {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* Cat Home: soft horizontal edge fade on room switcher + richer contact shadows */
+.home-switcher-wrap {
+  position: relative;
+  width: 100%;
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 4%, #000 94%, transparent 100%);
+  mask-image: linear-gradient(90deg, transparent 0%, #000 4%, #000 94%, transparent 100%);
+}
+
+.home-switcher-bar {
+  padding: 2px 8px 4px;
+}
+
+.home-room-cat-img {
+  filter: drop-shadow(0 2px 4px rgba(58, 37, 65, 0.20));
+}
+
+.home-room-cat-shadow {
+  width: 34px;
+  height: 9px;
+  bottom: 0;
+  background: radial-gradient(ellipse at center, rgba(58, 34, 22, 0.34) 0%, transparent 72%);
+}
+
+.home-comfort-pill,
+.home-bonus-stat,
+.home-mini-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+/* Collection: soft tiled SVG paw wallpaper + plush velvet cushion contact shadow */
+.tab-collection {
+  background-color: #fcf1e2;
+  background-image: url("data:image/svg+xml,%3Csvg width='84' height='84' viewBox='0 0 84 84' xmlns='http://www.w3.org/2000/svg'%3E%3Cg fill='%23dfbfa2' fill-opacity='0.24'%3E%3Ccircle cx='22' cy='26' r='5'/%3E%3Ccircle cx='16' cy='19' r='2.3'/%3E%3Ccircle cx='22' cy='17' r='2.3'/%3E%3Ccircle cx='28' cy='19' r='2.3'/%3E%3Ccircle cx='62' cy='66' r='4.5'/%3E%3Ccircle cx='56' cy='59' r='2.1'/%3E%3Ccircle cx='62' cy='57' r='2.1'/%3E%3Ccircle cx='68' cy='59' r='2.1'/%3E%3C/g%3E%3C/svg%3E");
+  background-size: 84px 84px;
+}
+
+.cozy-hero-cat-wrap {
+  position: relative;
+  z-index: 2;
+  height: 76%;
+  max-width: 68%;
+  margin-bottom: 11.5%;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+
+.cozy-hero-contact-shadow {
+  position: absolute;
+  bottom: 2px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 72%;
+  height: 18px;
+  border-radius: 50%;
+  background: radial-gradient(ellipse at center, rgba(108, 56, 42, 0.36) 0%, transparent 74%);
+  z-index: 1;
+  pointer-events: none;
+}
+
+.cozy-hero-cat-wrap .cozy-hero-cat-img {
+  position: relative;
+  z-index: 2;
+  height: 100%;
+  max-width: 100%;
+  margin-bottom: 0;
+  object-fit: contain;
+  object-position: bottom center;
+  filter: drop-shadow(0 4px 10px rgba(82, 42, 28, 0.22));
+}
+
+.cozy-hero-eq-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.cozy-tile-img {
+  width: 92%;
+  height: 92%;
+  object-fit: contain;
+  object-position: bottom center;
+  filter: drop-shadow(0 2px 3px rgba(74, 43, 29, 0.16));
+}

@@ -1,6 +1,4 @@
 import { SimulatedYandexAdsAdapter } from './ads/simulatedYandexAdapter.ts';
-import { CHAR_ASSET_URLS, PAW_ASSET_URLS } from './assets/catAssets.ts';
-import { HOME_ITEM_URLS } from './assets/homeAssets.ts';
 import { UI_ART_URLS } from './assets/uiAssets.ts';
 import { sfx } from './audio/sfx.ts';
 import { GAME_CONFIG } from './config.ts';
@@ -30,6 +28,7 @@ import {
   renderPlayHud,
   renderTopHeader,
 } from './ui/HudView.ts';
+import { icon } from './ui/icons.ts';
 import { renderLevelResultModal } from './ui/LevelResultModal.ts';
 import {
   type RouletteDebugState,
@@ -99,27 +98,19 @@ appRoot.innerHTML = `
     </main>
     <nav id="bottom-nav" class="bottom-nav" aria-label="Navigation">
       <button type="button" class="nav-btn is-active" data-testid="nav-play" data-tab="play">
-        <span class="nav-icon" aria-hidden="true">
-          <img class="nav-icon-img" src="${PAW_ASSET_URLS.sun.front}" alt="" />
-        </span>
+        <span class="nav-icon" aria-hidden="true">${icon('navPlay', 30)}</span>
         <span class="nav-label"></span>
       </button>
       <button type="button" class="nav-btn" data-testid="nav-gacha" data-tab="gacha">
-        <span class="nav-icon" aria-hidden="true">
-          <img class="nav-icon-img" src="${PAW_ASSET_URLS.plum.front}" alt="" />
-        </span>
+        <span class="nav-icon" aria-hidden="true">${icon('navGacha', 30)}</span>
         <span class="nav-label"></span>
       </button>
       <button type="button" class="nav-btn" data-testid="nav-home" data-tab="home">
-        <span class="nav-icon" aria-hidden="true">
-          <img class="nav-icon-img" src="${HOME_ITEM_URLS.furn_wicker_basket}" alt="" />
-        </span>
+        <span class="nav-icon" aria-hidden="true">${icon('navHome', 30)}</span>
         <span class="nav-label"></span>
       </button>
       <button type="button" class="nav-btn" data-testid="nav-collection" data-tab="collection">
-        <span class="nav-icon nav-icon--portrait" aria-hidden="true">
-          <img class="nav-icon-img nav-icon-img--portrait" src="${CHAR_ASSET_URLS.mint}" alt="" />
-        </span>
+        <span class="nav-icon" aria-hidden="true">${icon('navCollection', 30)}</span>
         <span class="nav-label"></span>
       </button>
     </nav>

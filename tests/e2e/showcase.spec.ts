@@ -154,7 +154,7 @@ async function assertVisibleImagesLoaded(page: Page, scopeSelector: string): Pro
           rect.height > 0
         );
       });
-      return imgs.length > 0 && imgs.every((img) => img.complete && img.naturalWidth > 0);
+      return (imgs.length > 0 || scope.querySelectorAll('svg').length > 0) && imgs.every((img) => img.complete && img.naturalWidth > 0);
     },
     scopeSelector,
     { polling: 100, timeout: 15_000 },
@@ -162,7 +162,7 @@ async function assertVisibleImagesLoaded(page: Page, scopeSelector: string): Pro
 
   const report = await page.evaluate((sel) => {
     const scope = document.querySelector(sel);
-    if (!scope) return { found: false, broken: [] as string[], count: 0 };
+    if (!scope) return { found: false, broken: [] as string[], count: 0, svgCount: 0 };
     const imgs = Array.from(scope.querySelectorAll('img')).filter((img) => {
       const style = window.getComputedStyle(img);
       const rect = img.getBoundingClientRect();
@@ -173,14 +173,15 @@ async function assertVisibleImagesLoaded(page: Page, scopeSelector: string): Pro
         rect.height > 0
       );
     });
+    const svgCount = scope.querySelectorAll('svg').length;
     const broken = imgs
       .filter((img) => !img.complete || img.naturalWidth <= 0)
       .map((img) => `${img.className || 'img'} (${img.getAttribute('src')?.slice(0, 80) ?? ''})`);
-    return { found: true, broken, count: imgs.length };
+    return { found: true, broken, count: imgs.length, svgCount };
   }, scopeSelector);
 
   expect(report.found, `Scope ${scopeSelector} not found`).toBe(true);
-  expect(report.count, `Expected visible <img> elements in ${scopeSelector}`).toBeGreaterThan(0);
+  expect(report.count + report.svgCount, `Expected visible <img> or <svg> elements in ${scopeSelector}`).toBeGreaterThan(0);
   expect(report.broken, `Broken images in ${scopeSelector}: ${report.broken.join(', ')}`).toEqual([]);
 }
 

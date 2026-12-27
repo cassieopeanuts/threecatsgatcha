@@ -24,6 +24,7 @@ import {
   ROOM_SLOTS,
 } from '../home/room.ts';
 import { t, type Locale, type TranslationKey } from '../i18n/index.ts';
+import { icon, renderCozyRibbonBanner } from './icons.ts';
 
 export interface CatHomeViewActions {
   onEquipHome: (homeId: string) => void;
@@ -45,9 +46,9 @@ const RARITY_SYMBOLS: Record<Rarity, string> = {
 };
 
 const SLOT_CATEGORY_ICON: Record<RoomSlotCategory, string> = {
-  furniture: '🛋',
-  scratcher: '🪵',
-  toy: '🧶',
+  furniture: icon('furniture', 16),
+  scratcher: icon('scratcher', 16),
+  toy: icon('toy', 16),
 };
 
 function escapeHtml(value: string): string {
@@ -165,7 +166,7 @@ export class CatHomeViewController {
                     ? t(locale, 'home.equipped')
                     : t(locale, 'home.tierBadge', { tier }),
                 )}</span>`
-              : `<span class="home-switch-lock" aria-hidden="true">🔒</span>`
+              : `<span class="home-switch-lock" aria-hidden="true">${icon('lock', 12)}</span>`
           }
         </button>
       `;
@@ -280,15 +281,15 @@ export class CatHomeViewController {
         <div class="home-bonus-head">
           <h3 class="home-section-label">${escapeHtml(t(locale, 'home.bonusSummaryTitle'))}</h3>
           <span class="home-comfort-pill">
-            ✨ ${escapeHtml(t(locale, 'home.comfort', { comfort: b.comfort }))}
+            ${icon('sparkle', 13)} ${escapeHtml(t(locale, 'home.comfort', { comfort: b.comfort }))}
           </span>
         </div>
         <div class="home-bonus-chips">
-          <span class="home-bonus-stat">🎯 ${escapeHtml(t(locale, 'home.bonusMoves', { count: b.extraMoves }))}</span>
-          <span class="home-bonus-stat">⭐ ${escapeHtml(t(locale, 'home.bonusScore', { pct: b.scoreMultiplierPct }))}</span>
-          <span class="home-bonus-stat">🐟 ${escapeHtml(t(locale, 'home.bonusCoins', { pct: b.coinBonusPct }))}</span>
-          <span class="home-bonus-stat">⚡ ${escapeHtml(t(locale, 'home.bonusCharge', { count: b.startingCharge }))}</span>
-          <span class="home-bonus-stat">🎟 ${escapeHtml(t(locale, 'home.bonusDiscount', { pct: b.gachaDiscountPct }))}</span>
+          <span class="home-bonus-stat">${icon('target', 13)} ${escapeHtml(t(locale, 'home.bonusMoves', { count: b.extraMoves }))}</span>
+          <span class="home-bonus-stat">${icon('star', 13)} ${escapeHtml(t(locale, 'home.bonusScore', { pct: b.scoreMultiplierPct }))}</span>
+          <span class="home-bonus-stat">${icon('fish', 13)} ${escapeHtml(t(locale, 'home.bonusCoins', { pct: b.coinBonusPct }))}</span>
+          <span class="home-bonus-stat">${icon('bolt', 13)} ${escapeHtml(t(locale, 'home.bonusCharge', { count: b.startingCharge }))}</span>
+          <span class="home-bonus-stat">${icon('ticket', 13)} ${escapeHtml(t(locale, 'home.bonusDiscount', { pct: b.gachaDiscountPct }))}</span>
         </div>
         <div class="home-comfort-milestone">
           <div class="home-comfort-milestone-text">${escapeHtml(comfortMilestoneText)}</div>
@@ -421,7 +422,7 @@ export class CatHomeViewController {
                         )}</span>
                       </div>
                       <div class="home-item-chips">
-                        <span class="home-mini-chip">✨ +${scaledComfort}</span>
+                        <span class="home-mini-chip">${icon('sparkle', 11)} +${scaledComfort}</span>
                         ${formatBonusChips(scaledBonuses, locale)}
                       </div>
                     </div>
@@ -493,14 +494,12 @@ export class CatHomeViewController {
 
     container.innerHTML = `
       <div class="tab-scroll-inner home-tab-inner">
-        <div class="cozy-ribbon-banner cozy-ribbon-banner--home">
-          <span class="ribbon-paw" aria-hidden="true">🐾</span>
-          <span class="ribbon-text">${escapeHtml(t(locale, 'home.title'))}</span>
-          <span class="ribbon-paw" aria-hidden="true">🐾</span>
-        </div>
+        ${renderCozyRibbonBanner(t(locale, 'home.title'), 'home')}
 
-        <div class="home-switcher-bar" data-testid="home-switcher">
-          ${homePillsHtml}
+        <div class="home-switcher-wrap">
+          <div class="home-switcher-bar" data-testid="home-switcher">
+            ${homePillsHtml}
+          </div>
         </div>
 
         <section class="home-stage-card cozy-wood-frame">

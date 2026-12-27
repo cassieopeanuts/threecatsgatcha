@@ -16,6 +16,7 @@ import {
 import { CAT_CATALOG } from '../gacha/catalog.ts';
 import { canUpgradeOwnedCat, getUpgradeShardCost } from '../gacha/roller.ts';
 import { t, type TranslationKey } from '../i18n/index.ts';
+import { icon, renderCozyRibbonBanner } from './icons.ts';
 
 export interface CollectionViewActions {
   onEquipToggle: (catId: string, currentlyEquipped: boolean) => void;
@@ -156,7 +157,7 @@ export function renderCollectionView(
       <div class="hero-cat-meta-strip">
         <span>${escapeHtml(t(locale, 'collection.shards', { count: heroOwned.shards }))}</span>
         <span class="unlock-via-tag">${escapeHtml(t(locale, UNLOCK_VIA_KEYS[heroOwned.unlockedVia]))}</span>
-        <span class="model-tag ${heroIs3D ? 'is-3d' : ''}">${escapeHtml(t(locale, heroIs3D ? 'collection.model3dReady' : 'collection.model2dArt'))}</span>
+        ${heroIs3D ? `<span class="model-tag is-3d">${escapeHtml(t(locale, 'collection.model3dReady'))}</span>` : ''}
       </div>
       <div class="hero-cat-actions">
         <button
@@ -286,8 +287,8 @@ export function renderCollectionView(
                 width="74"
                 height="92"
               />
-              ${isEquipped ? '<span class="cozy-tile-eq" aria-hidden="true">✓</span>' : ''}
-              ${isOwned ? `<span class="cozy-tile-lv">Lv.${effectiveLevel}</span>` : '<span class="cozy-tile-lock" aria-hidden="true">🔒</span>'}
+              ${isEquipped ? `<span class="cozy-tile-eq" aria-hidden="true">${icon('check', 10)}</span>` : ''}
+              ${isOwned ? `<span class="cozy-tile-lv">Lv.${effectiveLevel}</span>` : `<span class="cozy-tile-lock" aria-hidden="true">${icon('lock', 10)}</span>`}
               <img
                 class="cozy-tile-paw"
                 src="${assets.pawFrontUrl}"
@@ -342,13 +343,7 @@ export function renderCollectionView(
 
   container.innerHTML = `
     <div class="tab-scroll-inner collection-cozy-inner">
-      <div class="cozy-ribbon-banner cozy-ribbon-banner--wood">
-        <span class="ribbon-ear ribbon-ear--left" aria-hidden="true"></span>
-        <span class="ribbon-ear ribbon-ear--right" aria-hidden="true"></span>
-        <span class="ribbon-paw" aria-hidden="true">🐾</span>
-        <span class="ribbon-text">${escapeHtml(t(locale, 'nav.collection'))}</span>
-        <span class="ribbon-paw" aria-hidden="true">🐾</span>
-      </div>
+      ${renderCozyRibbonBanner(t(locale, 'nav.collection'), 'wood')}
 
       <section
         class="cozy-hero-card cozy-wood-frame cozy-hero-card--${heroCat.rarity}"
@@ -363,18 +358,21 @@ export function renderCollectionView(
             ${renderStars(heroStars)}
           </div>
           <div class="cozy-hero-top-right">
-            <span class="cozy-hero-lv-pill">🐾 ${escapeHtml(t(locale, 'collection.level', { level: heroLevel, max: GAME_CONFIG.gacha.maxCatLevel }))}</span>
+            <span class="cozy-hero-lv-pill">${icon('paw', 12)} ${escapeHtml(t(locale, 'collection.level', { level: heroLevel, max: GAME_CONFIG.gacha.maxCatLevel }))}</span>
             <span class="cozy-hero-skill-pill">
               <img src="${heroAssets.pawFrontUrl}" alt="" width="14" height="14" />
               ${escapeHtml(t(locale, heroCat.ability.nameKey))}
             </span>
           </div>
 
-          <img
-            class="cozy-hero-cat-img ${heroIsOwned ? '' : 'is-locked-silhouette'}"
-            src="${heroAssets.characterUrl}"
-            alt="${escapeHtml(t(locale, heroCat.nameKey))}"
-          />
+          <div class="cozy-hero-cat-wrap">
+            <span class="cozy-hero-contact-shadow" aria-hidden="true"></span>
+            <img
+              class="cozy-hero-cat-img ${heroIsOwned ? '' : 'is-locked-silhouette'}"
+              src="${heroAssets.characterUrl}"
+              alt="${escapeHtml(t(locale, heroCat.nameKey))}"
+            />
+          </div>
 
           <div class="cozy-hero-bottom-left">
             <span class="cozy-hero-rarity-pill rarity-${heroCat.rarity}">
@@ -384,7 +382,7 @@ export function renderCollectionView(
           <div class="cozy-hero-bottom-right">
             ${
               heroIsEquipped
-                ? `<span class="cozy-hero-eq-pill">✓ ${escapeHtml(t(locale, 'collection.heroEquipped'))}</span>`
+                ? `<span class="cozy-hero-eq-pill">${icon('check', 11)} ${escapeHtml(t(locale, 'collection.heroEquipped'))}</span>`
                 : `<span class="cozy-hero-eq-pill is-idle">${escapeHtml(t(locale, 'collection.heroFeatured'))}</span>`
             }
           </div>
