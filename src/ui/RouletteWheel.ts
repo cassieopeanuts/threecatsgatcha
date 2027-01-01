@@ -1,5 +1,5 @@
 import { getCatAssets } from '../assets/catAssets.ts';
-import { HOME_BG_URLS, HOME_ITEM_URLS } from '../assets/homeAssets.ts';
+import { DISC_THUMB_URL, HOME_BG_URLS, HOME_ITEM_URLS } from '../assets/homeAssets.ts';
 import { GAME_CONFIG } from '../config.ts';
 import { createRng } from '../core/rng.ts';
 import type {
@@ -54,6 +54,7 @@ const KIND_BADGE_COLORS: Record<CatalogItemKind, string> = {
   scratcher: '#1cb88a',
   toy: '#2d7be8',
   home: '#8a44e8',
+  disc: '#ff5ca1',
 };
 
 const KIND_KEYS: Record<CatalogItemKind, TranslationKey> = {
@@ -62,6 +63,7 @@ const KIND_KEYS: Record<CatalogItemKind, TranslationKey> = {
   scratcher: 'gacha.itemType.scratcher',
   toy: 'gacha.itemType.toy',
   home: 'gacha.itemType.home',
+  disc: 'gacha.itemType.disc',
 };
 
 const RARITY_SHORT: Record<Rarity, string> = {
@@ -78,6 +80,9 @@ function getItemImageUrl(item: UnifiedCatalogItem): string {
   if (item.kind === 'home') {
     return HOME_BG_URLS[item.id] ?? '';
   }
+  if (item.kind === 'disc') {
+    return DISC_THUMB_URL;
+  }
   return HOME_ITEM_URLS[item.id] ?? '';
 }
 
@@ -87,6 +92,9 @@ function getItemDisplayName(item: UnifiedCatalogItem, locale: Locale): string {
   }
   if (item.kind === 'home') {
     return t(locale, item.home.nameKey);
+  }
+  if (item.kind === 'disc') {
+    return locale === 'ru' ? item.discTitleRu : item.discTitleEn;
   }
   return t(locale, item.furnishing.nameKey);
 }
@@ -172,6 +180,11 @@ export class RouletteWheel {
     this.indicatorEl.className = 'roulette-spin-indicator';
     this.indicatorEl.setAttribute('data-testid', 'roulette-spin-indicator');
 
+    const slot3DEl = document.createElement('div');
+    slot3DEl.className = 'roulette-3d-canvas-slot';
+    slot3DEl.setAttribute('data-testid', 'roulette-3d-canvas-slot');
+
+    stageEl.appendChild(slot3DEl);
     stageEl.appendChild(pointerEl);
     stageEl.appendChild(this.canvasEl);
     this.rootEl.appendChild(stageEl);
@@ -184,6 +197,14 @@ export class RouletteWheel {
     this.preloadSliceImages(this.slices);
     this.updateIndicator();
     this.draw();
+  }
+
+  public getCanvas(): HTMLCanvasElement {
+    return this.canvasEl;
+  }
+
+  public get3DSlotElement(): HTMLElement | null {
+    return this.rootEl.querySelector<HTMLElement>('[data-testid="roulette-3d-canvas-slot"]');
   }
 
   public setLocale(locale: Locale): void {

@@ -5,6 +5,7 @@ import type {
   CatalogItemKind,
   GachaPityState,
   OwnedCat,
+  OwnedGameDisc,
   OwnedHome,
   OwnedHomeItem,
   PullEntry,
@@ -55,6 +56,7 @@ function getPoolByRarity(
 export interface PullHomeStateInput {
   ownedHomeItems?: Record<string, OwnedHomeItem>;
   unlockedHomes?: Record<string, OwnedHome>;
+  ownedDiscs?: Record<string, OwnedGameDisc>;
 }
 
 export interface PullBatchResult {
@@ -63,6 +65,7 @@ export interface PullBatchResult {
   collection: Record<string, OwnedCat>;
   ownedHomeItems: Record<string, OwnedHomeItem>;
   unlockedHomes: Record<string, OwnedHome>;
+  ownedDiscs: Record<string, OwnedGameDisc>;
   totalCoinsGranted: number;
 }
 
@@ -93,6 +96,12 @@ export function performPulls(
   if (!unlockedHomes[STARTER_HOME_ID]) {
     unlockedHomes[STARTER_HOME_ID] = { id: STARTER_HOME_ID, tier: 1 };
   }
+  const ownedDiscs: Record<string, OwnedGameDisc> = Object.fromEntries(
+    Object.entries(homeState?.ownedDiscs ?? {}).map(([id, owned]) => [
+      id,
+      { ...owned },
+    ]),
+  );
 
   const entries: PullEntry[] = [];
   let totalCoinsGranted = 0;
@@ -155,6 +164,21 @@ export function performPulls(
           GAME_CONFIG.economy.duplicateItemCoins[item.rarity] * 1.5,
         );
       }
+    } else if (item.kind === 'disc') {
+      const existing = ownedDiscs[item.id];
+      isNew = !existing;
+      if (!existing) {
+        ownedDiscs[item.id] = { id: item.id, tier: 1 };
+      } else if (existing.tier < maxItemTier) {
+        const nextTier = existing.tier + 1;
+        upgradedTier = nextTier;
+        coinsGranted = GAME_CONFIG.economy.duplicateItemCoins[item.rarity];
+        ownedDiscs[item.id] = { ...existing, tier: nextTier };
+      } else {
+        coinsGranted = Math.round(
+          GAME_CONFIG.economy.duplicateItemCoins[item.rarity] * 1.5,
+        );
+      }
     } else {
       const existing = ownedHomeItems[item.id];
       isNew = !existing;
@@ -192,6 +216,7 @@ export function performPulls(
     collection,
     ownedHomeItems,
     unlockedHomes,
+    ownedDiscs,
     totalCoinsGranted,
   };
 }
@@ -237,6 +262,7 @@ export function buildRouletteSlices(
     scratcher: [],
     toy: [],
     home: [],
+    disc: [],
   };
   for (const item of effectivePool) {
     byKind[item.kind].push(item);
@@ -267,12 +293,12 @@ export function buildRouletteSlices(
   const desiredKindSchedule: CatalogItemKind[] = [
     'cat',
     'furniture',
-    'cat',
+    'disc',
     'scratcher',
     'toy',
     'home',
     'cat',
-    'furniture',
+    'disc',
     'cat',
     'toy',
     'scratcher',

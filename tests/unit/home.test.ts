@@ -523,7 +523,7 @@ describe('Cat Home room management, bonus scaling, coin spins, and save sanitiza
     expect(snap.residentCatIds).toEqual(['cat_tabby', 'cat_mint']);
     expect(snap.lastWheelSpin).toBeNull();
 
-    // Perform a spin & pull, then verify persisted payload is version 3 and excludes lastWheelSpin
+    // Perform a spin & pull, then verify persisted payload is version 4 and excludes lastWheelSpin
     await store.watchAdForSpin(ONE_SPIN_AD);
     store.pull(1);
     expect(store.getSnapshot().lastWheelSpin).not.toBeNull();
@@ -533,7 +533,7 @@ describe('Cat Home room management, bonus scaling, coin spins, and save sanitiza
     ).window.localStorage.getItem(GAME_CONFIG.storageKey);
     expect(persistedRaw).not.toBeNull();
     const persisted = JSON.parse(persistedRaw!);
-    expect(persisted.version).toBe(3);
+    expect(persisted.version).toBe(4);
     expect(persisted.lastWheelSpin).toBeUndefined();
   });
 });

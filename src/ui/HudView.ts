@@ -6,7 +6,7 @@ import {
   isObjectiveMet,
   LEVELS,
 } from '../core/levels.ts';
-import type { GameSnapshot, TileKind } from '../core/types.ts';
+import type { BlockerKind, GameSnapshot, TileKind } from '../core/types.ts';
 import { CAT_BY_ID } from '../gacha/catalog.ts';
 import { t, type TranslationKey } from '../i18n/index.ts';
 import { icon, renderCozyRibbonBanner } from './icons.ts';
@@ -25,6 +25,7 @@ export interface PlayHudActions {
   onOpenHelp?: () => void;
   onShowHomeBonusInfo?: () => void;
   onOpenMenu?: () => void;
+  onOpenLevelMap?: () => void;
 }
 
 export interface AbilityDockActions {
@@ -38,6 +39,22 @@ const TILE_NAME_KEYS: Record<TileKind, TranslationKey> = {
   berry: 'tile.berry',
   sky: 'tile.sky',
   plum: 'tile.plum',
+};
+
+const BLOCKER_NAME_KEYS: Record<BlockerKind, TranslationKey> = {
+  ice: 'blocker.ice',
+  crate: 'blocker.crate',
+  yarn_lock: 'blocker.yarn_lock',
+  honey: 'blocker.honey',
+  crust: 'blocker.crust',
+};
+
+const BLOCKER_GLYPHS: Record<BlockerKind, string> = {
+  ice: '❄',
+  crate: '📦',
+  yarn_lock: '🧶',
+  honey: '🍯',
+  crust: '🍪',
 };
 
 let trackedObjLevelId: number | null = null;
@@ -204,6 +221,34 @@ export function renderPlayHud(
         `;
       }
 
+      if (obj.type === 'clear_blocker') {
+        const blockerLabel = t(locale, BLOCKER_NAME_KEYS[obj.blocker]);
+        const text = t(locale, 'hud.objective.clear_blocker', {
+          current: progress.current,
+          target: progress.target,
+          blocker: blockerLabel,
+        });
+        return `
+          <div class="objective-pill objective-pill--blocker ${met ? 'is-met' : ''} ${justMetClass}" data-objective-kind="blocker-${obj.blocker}">
+            <span class="objective-blocker-glyph" aria-hidden="true">${BLOCKER_GLYPHS[obj.blocker]}</span>
+            <span class="objective-text">${escapeHtml(text)}</span>
+          </div>
+        `;
+      }
+
+      if (obj.type === 'trigger_special') {
+        const text = t(locale, 'hud.objective.trigger_special', {
+          current: progress.current,
+          target: progress.target,
+        });
+        return `
+          <div class="objective-pill objective-pill--special ${met ? 'is-met' : ''} ${justMetClass}" data-objective-kind="trigger_special">
+            <span class="objective-special-glyph" aria-hidden="true">✦</span>
+            <span class="objective-text">${escapeHtml(text)}</span>
+          </div>
+        `;
+      }
+
       const text = t(locale, 'hud.objective.score', {
         current: progress.current,
         target: progress.target,
@@ -269,9 +314,14 @@ export function renderPlayHud(
       <div class="hud-center-col">
         <div class="hud-ribbon-wrap">
           ${renderCozyRibbonBanner(t(locale, 'app.title'), 'gacha')}
-          <div class="play-level-badge" data-testid="play-level-badge">
-            ${escapeHtml(t(locale, 'hud.levelUpper', { level: state.level.levelId }))}
-          </div>
+          <button
+            type="button"
+            class="play-level-badge"
+            data-testid="play-level-badge"
+            title="${escapeHtml(t(locale, 'map.title'))}"
+          >
+            ${escapeHtml(t(locale, 'hud.levelUpper', { level: state.level.levelId }))} ▾
+          </button>
         </div>
         <div
           class="hud-paw-charge ${isChargeReady ? 'is-ready' : ''}"
@@ -325,6 +375,12 @@ export function renderPlayHud(
       } else {
         actions.onOpenHelp?.();
       }
+    });
+
+  container
+    .querySelector<HTMLButtonElement>('[data-testid="play-level-badge"]')
+    ?.addEventListener('click', () => {
+      actions.onOpenLevelMap?.();
     });
 }
 

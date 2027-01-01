@@ -8,12 +8,14 @@ import {
   createInitialPlayableBoard,
   findMatches,
   findValidMoves,
+  pickCatIdForElement,
   shuffleBoard,
   trySwap,
   type BoardOptions,
 } from '../../src/core/board.ts';
 import { createRng } from '../../src/core/rng.ts';
-import type { BoardGrid, Tile, TileKind } from '../../src/core/types.ts';
+import type { BoardGrid, HazardGrid, Tile, TileKind } from '../../src/core/types.ts';
+import { CAT_BY_ID } from '../../src/gacha/catalog.ts';
 
 const DEFAULT_OPTIONS: BoardOptions = {
   rows: GAME_CONFIG.board.rows,
@@ -356,5 +358,284 @@ describe('board core mechanics', () => {
     expect(board).toHaveLength(6);
     expect(board[0]).toHaveLength(6);
     expect(findMatches(board, 3)).toEqual([]);
+
+    // Every tile is assigned a catId matching its element
+    for (const row of board) {
+      for (const tile of row) {
+        expect(tile?.catId).toBeDefined();
+        expect(CAT_BY_ID.get(tile!.catId!)?.element).toBe(tile!.kind);
+      }
+    }
+    const picked = pickCatIdForElement('plum', createRng(5));
+    expect(CAT_BY_ID.get(picked)?.element).toBe('plum');
+  });
+
+  it('spawns line_h, line_v, bomb, and prism specials on match-4, L/T, and match-5 swaps', () => {
+    // Match-4 horizontal at row 0 cols 0..3 -> spawns line_v at (0,2)
+    const h4Board = buildBoardFromPattern([
+      'sspsmkpm',
+      'kmsmkpmk',
+      'mkpmkpmk',
+      'pmkpmkpm',
+      'kpmkpmkp',
+      'mkpmkpmk',
+      'pmkpmkpm',
+      'kpmkpmkp',
+    ]);
+    const h4Res = trySwap(
+      h4Board,
+      { row: 0, col: 2 },
+      { row: 1, col: 2 },
+      DEFAULT_OPTIONS,
+      createRng(11),
+    );
+    expect(h4Res.valid).toBe(true);
+    expect(h4Res.board.flat().some((t) => t?.special === 'line_v')).toBe(true);
+
+    // Match-4 vertical at col 0 rows 0..3 -> spawns line_h
+    const v4Board = buildBoardFromPattern([
+      'smkpmkpm',
+      'smkpmkpm',
+      'pmkpmkpm',
+      'spmkpmkp',
+      'mkpmkpmk',
+      'pmkpmkpm',
+      'kpmkpmkp',
+      'mkpmkpmk',
+    ]);
+    // Swap (2,0) 'p' with (2,1) 'm' doesn't make 's'; use (2,0) 'p' <-> (2,1) 's'
+    v4Board[2][1] = makeTile('sun');
+    v4Board[2][2] = makeTile('plum');
+    const v4Res = trySwap(
+      v4Board,
+      { row: 2, col: 0 },
+      { row: 2, col: 1 },
+      DEFAULT_OPTIONS,
+      createRng(12),
+    );
+    expect(v4Res.valid).toBe(true);
+    expect(v4Res.board.flat().some((t) => t?.special === 'line_h')).toBe(true);
+
+    // Match-5 horizontal at row 0 cols 0..4 -> spawns prism
+    const m5Board = buildBoardFromPattern([
+      'sspssmpk',
+      'kmsmkpmk',
+      'mkpmkpmk',
+      'pmkpmkpm',
+      'kpmkpmkp',
+      'mkpmkpmk',
+      'pmkpmkpm',
+      'kpmkpmkp',
+    ]);
+    const m5Res = trySwap(
+      m5Board,
+      { row: 0, col: 2 },
+      { row: 1, col: 2 },
+      DEFAULT_OPTIONS,
+      createRng(13),
+    );
+    expect(m5Res.valid).toBe(true);
+    expect(m5Res.board.flat().some((t) => t?.special === 'prism')).toBe(true);
+
+    // L/T intersection -> spawns bomb
+    const ltBoard = buildBoardFromPattern([
+      'sspkpmkp',
+      'kpsmkpmk',
+      'kpsmkpmk',
+      'pmkpmkpm',
+      'kpmkpmkp',
+      'mkpmkpmk',
+      'pmkpmkpm',
+      'kpmkpmkp',
+    ]);
+    // Swap (0,2) 'p' <-> (0,3) 'k' no; put 's' at (0,3): swap (0,2) 'p' <-> (0,3) 's' -> (0,0..2) 's' AND (0..2,2) 's'
+    ltBoard[0][3] = makeTile('sun');
+    const ltRes = trySwap(
+      ltBoard,
+      { row: 0, col: 3 },
+      { row: 0, col: 2 },
+      DEFAULT_OPTIONS,
+      createRng(14),
+    );
+    expect(ltRes.valid).toBe(true);
+    expect(ltRes.board.flat().some((t) => t?.special === 'bomb')).toBe(true);
+  });
+
+  it('executes special+special combos, prism swaps, and finite chain detonations without infinite recursion', () => {
+    // 1. Two adjacent bombs + prism chain guard
+    const comboBoard = buildBoardFromPattern([
+      'mkpmkpmk',
+      'pmkpmkpm',
+      'kpmkpmkp',
+      'mkpmkpmk',
+      'pmkpmkpm',
+      'kpmkpmkp',
+      'mkpmkpmk',
+      'pmkpmkpm',
+    ]);
+    comboBoard[3][3] = { ...makeTile('sun'), special: 'bomb' };
+    comboBoard[3][4] = { ...makeTile('berry'), special: 'bomb' };
+    comboBoard[4][4] = { ...makeTile('sky'), special: 'line_h' }; // chain inside 5x5
+
+    expect(
+      findValidMoves(comboBoard, 3).some(
+        ([a, b]) =>
+          (a.row === 3 && a.col === 3 && b.row === 3 && b.col === 4),
+      ),
+    ).toBe(true);
+
+    const bombComboRes = trySwap(
+      comboBoard,
+      { row: 3, col: 3 },
+      { row: 3, col: 4 },
+      DEFAULT_OPTIONS,
+      createRng(21),
+    );
+    expect(bombComboRes.valid).toBe(true);
+    expect(bombComboRes.specialsTriggered).toBeGreaterThanOrEqual(3);
+    expect(bombComboRes.totalCleared).toBeGreaterThanOrEqual(25);
+
+    // 2. Prism + regular tile clears all tiles of partner's kind
+    const prismBoard = cloneBoard(comboBoard);
+    prismBoard[3][3] = { ...makeTile('sun'), special: 'prism' };
+    prismBoard[3][4] = makeTile('mint');
+    prismBoard[4][4] = makeTile('sky');
+    const mintBefore = prismBoard.flat().filter((t) => t?.kind === 'mint').length;
+    const prismColorRes = trySwap(
+      prismBoard,
+      { row: 3, col: 3 },
+      { row: 3, col: 4 },
+      DEFAULT_OPTIONS,
+      createRng(22),
+    );
+    expect(prismColorRes.valid).toBe(true);
+    expect(prismColorRes.specialsTriggered).toBeGreaterThanOrEqual(1);
+    expect(prismColorRes.steps[0].clearedCount).toBeGreaterThanOrEqual(mintBefore + 1);
+
+    // 3. Prism + Prism clears all playable tiles
+    const ppBoard = buildBoardFromPattern([
+      'mkpmkpmk',
+      'pmkpmkpm',
+      'kpmkpmkp',
+      'mkpmkpmk',
+      'pmkpmkpm',
+      'kpmkpmkp',
+      'mkpmkpmk',
+      'pmkpmkpm',
+    ]);
+    ppBoard[2][2] = { ...makeTile('sun'), special: 'prism' };
+    ppBoard[2][3] = { ...makeTile('plum'), special: 'prism' };
+    const ppRes = trySwap(
+      ppBoard,
+      { row: 2, col: 2 },
+      { row: 2, col: 3 },
+      DEFAULT_OPTIONS,
+      createRng(23),
+    );
+    expect(ppRes.valid).toBe(true);
+    expect(ppRes.steps[0].clearedCount).toBe(64);
+  });
+
+  it('handles all 5 blocker types, void cutouts, obstacle-aware gravity, and shuffle exclusions', () => {
+    const hazards: HazardGrid = Array.from({ length: 8 }, () =>
+      Array.from({ length: 8 }, () => null),
+    );
+    hazards[0][0] = { blocked: true };
+    hazards[1][3] = { blocker: 'crate', layers: 1 };
+    hazards[3][3] = { blocker: 'ice', layers: 2 };
+    hazards[3][4] = { blocker: 'yarn_lock', layers: 1 };
+    hazards[1][2] = { blocker: 'crust', layers: 1 };
+    hazards[1][1] = { blocker: 'honey', layers: 1 };
+
+    const grid = buildBoardFromPattern([
+      'mkpmkpmk',
+      'sspkpmkp', // (1,0..1) sun, (1,2) plum
+      'kpsmkpmk', // (2,2) sun -> swap (1,2) with (2,2) matches (1,0..2) sun, adjacent to crate at (1,3)!
+      'pmkpmkpm',
+      'kpmkpmkp',
+      'mkpmkpmk',
+      'pmkpmkpm',
+      'kpmkpmkp',
+    ]);
+    grid[0][0] = null; // blocked void
+    grid[1][3] = null; // crate
+
+    // Ice at (3,3) and yarn_lock at (3,4) must NOT be swappable
+    const lockedSwap = trySwap(
+      grid,
+      { row: 3, col: 3 },
+      { row: 3, col: 4 },
+      DEFAULT_OPTIONS,
+      createRng(31),
+      hazards,
+    );
+    expect(lockedSwap.valid).toBe(false);
+
+    // Swap (1,2) 'p' with (2,2) 's' -> clears (1,0..2) sun, breaks honey at (1,1), crust at (1,2), and crate at (1,3)!
+    const swapRes = trySwap(
+      grid,
+      { row: 1, col: 2 },
+      { row: 2, col: 2 },
+      DEFAULT_OPTIONS,
+      createRng(32),
+      hazards,
+    );
+    expect(swapRes.valid).toBe(true);
+    expect(swapRes.clearedBlockersByKind?.honey).toBe(1);
+    expect(swapRes.clearedBlockersByKind?.crust).toBe(1);
+    expect(swapRes.clearedBlockersByKind?.crate).toBe(1);
+    // Blocked void remains null, crate cell got refilled after breaking!
+    expect(swapRes.board[0][0]).toBeNull();
+    expect(swapRes.board[1][3]).not.toBeNull();
+
+    // Ice (layers=2) and yarn_lock remain untouched on shuffleBoard
+    const iceTileBefore = grid[3][3];
+    const yarnTileBefore = grid[3][4];
+    const shuffled = shuffleBoard(grid, DEFAULT_OPTIONS, createRng(33), hazards);
+    expect(shuffled[0][0]).toBeNull();
+    expect(shuffled[1][3]).toBeNull();
+    expect(shuffled[3][3]?.id).toBe(iceTileBefore?.id);
+    expect(shuffled[3][4]?.id).toBe(yarnTileBefore?.id);
+
+    // applyBoardEffect bomb_3x3 hits 2-layer ice -> drops to 1 layer (tile remains encased) and breaks 1-layer yarn_lock
+    // Also place a crate inside the 3x3 at (2,3) on the post-swap board/hazards
+    const postHazards = swapRes.hazards!;
+    const postGrid = swapRes.board;
+    postHazards[2][3] = { blocker: 'crate', layers: 1 };
+    postGrid[2][3] = null;
+    const bombRes = applyBoardEffect(
+      postGrid,
+      { kind: 'bomb_3x3', center: { row: 3, col: 3 } },
+      DEFAULT_OPTIONS,
+      createRng(34),
+      postHazards,
+    );
+    expect(bombRes.valid).toBe(true);
+    expect(bombRes.hazards?.[3][3]?.blocker).toBe('ice');
+    expect(bombRes.hazards?.[3][3]?.layers).toBe(1);
+    expect(bombRes.clearedBlockersByKind?.yarn_lock).toBe(1);
+    expect(bombRes.clearedBlockersByKind?.crate).toBe(1);
+
+    // Diagonal gravity / refill below permanent blocked barrier leaves zero null holes on playable cells
+    const barrierHazards: HazardGrid = Array.from({ length: 8 }, () =>
+      Array.from({ length: 8 }, () => null),
+    );
+    barrierHazards[2][4] = { blocked: true };
+    const barrierGrid = createInitialPlayableBoard(
+      DEFAULT_OPTIONS,
+      createRng(35),
+      barrierHazards,
+    );
+    expect(barrierGrid[2][4]).toBeNull();
+    const belowRes = applyBoardEffect(
+      barrierGrid,
+      { kind: 'clear_row', center: { row: 3, col: 0 } },
+      DEFAULT_OPTIONS,
+      createRng(36),
+      barrierHazards,
+    );
+    expect(belowRes.valid).toBe(true);
+    expect(belowRes.board[2][4]).toBeNull();
+    expect(belowRes.board[3][4]).not.toBeNull();
   });
 });

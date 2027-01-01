@@ -14,6 +14,9 @@ export interface PlayMenuDrawerActions {
   onToggleLocale: () => void;
   onGoToHome: () => void;
   onGoToGacha: () => void;
+  onOpenMap?: () => void;
+  onChallengeBoss?: (biomeIndex: number) => void;
+  unlockBiomesOverride?: boolean;
 }
 
 function escapeHtml(value: string): string {
@@ -68,8 +71,48 @@ export function renderPlayMenuDrawer(
   const currentLevelDef = getLevelById(state.level.levelId);
   const isPlaying = state.level.status === 'playing';
 
+  const currentBiome = Math.max(
+    1,
+    Math.min(6, currentLevelDef.chapter ?? Math.ceil(currentLevelDef.id / 10)),
+  );
+  const bossLevelId = currentBiome * 10;
+  const canFightCurrentBoss =
+    Boolean(actions.unlockBiomesOverride) ||
+    state.clearedLevelIds.includes(bossLevelId) ||
+    state.highestUnlockedLevel > bossLevelId ||
+    Boolean(state.biomeBossCleared?.[currentBiome]);
+
+  const mapAndBossHtml =
+    actions.onOpenMap || (canFightCurrentBoss && actions.onChallengeBoss)
+      ? `
+        <div class="play-menu-utility-row">
+          ${
+            actions.onOpenMap
+              ? `<button type="button" class="play-menu-util-btn" data-testid="menu-map-btn">
+                  🗺 ${escapeHtml(t(locale, 'menu.openMap'))}
+                </button>`
+              : ''
+          }
+          ${
+            canFightCurrentBoss && actions.onChallengeBoss
+              ? `<button type="button" class="play-menu-util-btn play-menu-boss-btn" data-testid="menu-boss-btn">
+                  👑 ${escapeHtml(t(locale, 'menu.challengeBoss', { biome: currentBiome }))}
+                </button>`
+              : ''
+          }
+        </div>
+      `
+      : '';
+
   const levelOptionsHtml = LEVELS.map((lvl) => {
-    const isUnlocked = lvl.id <= state.highestUnlockedLevel;
+    const reqBiome = Math.floor((lvl.id - 1) / 10);
+    const biomeOpen =
+      reqBiome === 0 ||
+      Boolean(actions.unlockBiomesOverride) ||
+      Boolean(state.biomeBossCleared?.[reqBiome]);
+    const isUnlocked =
+      Boolean(actions.unlockBiomesOverride) ||
+      (biomeOpen && lvl.id <= state.highestUnlockedLevel);
     const isCleared = state.clearedLevelIds.includes(lvl.id);
     const isSelected = lvl.id === state.level.levelId;
     const baseLabel = t(locale, 'hud.level', { level: lvl.id });
@@ -223,6 +266,8 @@ export function renderPlayMenuDrawer(
           </button>
         </div>
 
+        ${mapAndBossHtml}
+
         <div class="play-menu-currency-row">
           <button
             type="button"
@@ -308,6 +353,20 @@ export function renderPlayMenuDrawer(
   container
     .querySelector<HTMLButtonElement>('[data-testid="lang-toggle"]')
     ?.addEventListener('click', actions.onToggleLocale);
+
+  container
+    .querySelector<HTMLButtonElement>('[data-testid="menu-map-btn"]')
+    ?.addEventListener('click', () => {
+      actions.onClose();
+      actions.onOpenMap?.();
+    });
+
+  container
+    .querySelector<HTMLButtonElement>('[data-testid="menu-boss-btn"]')
+    ?.addEventListener('click', () => {
+      actions.onClose();
+      actions.onChallengeBoss?.(currentBiome);
+    });
 
   container
     .querySelector<HTMLButtonElement>('[data-testid="menu-coins"]')

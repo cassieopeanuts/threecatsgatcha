@@ -5,7 +5,14 @@ import {
   disposeCozyRoomEnv,
 } from './cozyMaterials.ts';
 
-export type SecondaryStageMode = 'gacha' | 'home' | 'collection';
+export type SecondaryStageMode =
+  | 'gacha'
+  | 'gacha_wheel'
+  | 'home'
+  | 'collection'
+  | 'map'
+  | 'battle'
+  | 'arcade_carousel';
 
 export interface SecondaryStageController {
   getScene(): THREE.Scene;

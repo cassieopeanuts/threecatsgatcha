@@ -20,6 +20,10 @@ import toyFeatherWandUrl from './home/toy_feather_wand.webp';
 import toyPlushMouseUrl from './home/toy_plush_mouse.webp';
 import toyFishPillowUrl from './home/toy_fish_pillow.webp';
 import toyLaserOrbUrl from './home/toy_laser_orb.webp';
+import toyPs1ConsoleUrl from './home/toy_ps1_console.webp';
+import discPawCdUrl from './home/disc_paw_cd.webp';
+
+export const DISC_THUMB_URL = discPawCdUrl;
 
 export const HOME_BG_URLS: Record<string, string> = {
   home_sunny_attic: homeSunnyAtticBgUrl,
@@ -44,4 +48,5 @@ export const HOME_ITEM_URLS: Record<string, string> = {
   toy_plush_mouse: toyPlushMouseUrl,
   toy_fish_pillow: toyFishPillowUrl,
   toy_laser_orb: toyLaserOrbUrl,
+  toy_ps1_console: toyPs1ConsoleUrl,
 };

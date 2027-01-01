@@ -52,5 +52,13 @@ export const GAME_CONFIG = {
       ssr: 300,
     } as Record<Rarity, number>,
   },
+  progression: {
+    basePawPoints: 10,
+    pawXpMaxCap: 250_000,
+  },
+  arcade: {
+    maxLives: 3,
+    lockoutMs: 24 * 60 * 60 * 1000,
+  },
   storageKey: 'threecatsgatcha.save.v2',
 } as const;

@@ -2,6 +2,17 @@ import type { Locale, TranslationKey } from '../i18n/types.ts';
 
 export type TileKind = 'sun' | 'mint' | 'berry' | 'sky' | 'plum';
 export type PawType = TileKind;
+export type TileSpecial = 'none' | 'line_h' | 'line_v' | 'bomb' | 'prism';
+
+export type BlockerKind = 'ice' | 'crate' | 'yarn_lock' | 'honey' | 'crust';
+
+export interface CellHazard {
+  blocked?: boolean;
+  blocker?: BlockerKind;
+  layers?: number;
+}
+
+export type HazardGrid = (CellHazard | null)[][];
 
 export interface CellCoord {
   row: number;
@@ -11,6 +22,8 @@ export interface CellCoord {
 export interface Tile {
   id: number;
   kind: TileKind;
+  catId?: string;
+  special?: TileSpecial;
 }
 
 export type BoardGrid = (Tile | null)[][];
@@ -31,6 +44,9 @@ export interface CascadeStep {
   clearedTiles: ClearedTileInfo[];
   comboIndex: number;
   gridAfterRefill: BoardGrid;
+  hazardsAfterStep?: HazardGrid;
+  clearedBlockersByKind?: Partial<Record<BlockerKind, number>>;
+  specialsTriggered?: number;
 }
 
 export interface SwapResult {
@@ -38,6 +54,9 @@ export interface SwapResult {
   steps: CascadeStep[];
   totalCleared: number;
   board: BoardGrid;
+  hazards?: HazardGrid;
+  clearedBlockersByKind?: Partial<Record<BlockerKind, number>>;
+  specialsTriggered?: number;
 }
 
 export type BoardEffectKind =
@@ -49,7 +68,9 @@ export type BoardEffectKind =
 
 export type LevelObjective =
   | { type: 'score'; target: number }
-  | { type: 'collect_paw'; kind: TileKind; target: number };
+  | { type: 'collect_paw'; kind: TileKind; target: number }
+  | { type: 'clear_blocker'; blocker: BlockerKind; target: number }
+  | { type: 'trigger_special'; target: number };
 
 export interface LevelDefinition {
   id: number;
@@ -60,6 +81,12 @@ export interface LevelDefinition {
   maxMoves: number;
   objectives: LevelObjective[];
   rewardSpins: number;
+  hazards?: HazardGrid;
+  chapter?: number;
+  starThresholds?: readonly [number, number, number];
+  badgeKind?: 'normal' | 'hard' | 'boss';
+  titleRu?: string;
+  titleEn?: string;
 }
 
 export interface LevelState {
@@ -69,6 +96,9 @@ export interface LevelState {
   maxMoves: number;
   score: number;
   collectedByKind: Record<TileKind, number>;
+  hazards: HazardGrid;
+  clearedBlockersByKind: Record<BlockerKind, number>;
+  specialsTriggered: number;
   status: 'playing' | 'won' | 'lost';
 }
 
@@ -79,7 +109,8 @@ export type CatalogItemKind =
   | 'furniture'
   | 'scratcher'
   | 'toy'
-  | 'home';
+  | 'home'
+  | 'disc';
 
 export type RoomSlotCategory = 'furniture' | 'scratcher' | 'toy';
 
@@ -105,6 +136,11 @@ export interface OwnedHome {
 }
 
 export interface OwnedHomeItem {
+  id: string;
+  tier: number;
+}
+
+export interface OwnedGameDisc {
   id: string;
   tier: number;
 }
@@ -147,6 +183,16 @@ export type UnifiedCatalogItem =
       id: string;
       rarity: Rarity;
       furnishing: FurnishingDefinition;
+    }
+  | {
+      kind: 'disc';
+      id: string;
+      rarity: Rarity;
+      discTitleRu: string;
+      discTitleEn: string;
+      discDescRu: string;
+      discDescEn: string;
+      accentHex: string;
     };
 
 export interface RouletteSlice {
@@ -261,17 +307,27 @@ export interface GameSnapshot {
   level: LevelState;
   highestUnlockedLevel: number;
   clearedLevelIds: number[];
+  levelStars?: Record<number, 1 | 2 | 3>;
   usedExtraMovesAd: boolean;
   spins: number;
   coins: number;
   pity: GachaPityState;
   collection: Record<string, OwnedCat>;
   pawProgress: Record<string, number>;
+  catXp: Record<string, number>;
+  biomeBossCleared: Record<number, boolean>;
+  battleTeamIds: string[];
   equippedCatIds: string[];
   abilityCharges: Record<string, number>;
   unlockedHomes: Record<string, OwnedHome>;
   equippedHomeId: string;
   ownedHomeItems: Record<string, OwnedHomeItem>;
+  ownedDiscs?: Record<string, OwnedGameDisc>;
+  discHighScores?: Record<string, number>;
+  totalArcadePlays?: number;
+  arcadeLives: number;
+  arcadeLockedUntilMs: number | null;
+  arcadeResetAtMs: number | null;
   placedItems: Partial<Record<RoomSlotId, string>>;
   residentCatIds: string[];
   homeBonuses: CatHomeBonusSummary;

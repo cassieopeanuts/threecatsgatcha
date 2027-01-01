@@ -141,6 +141,31 @@ defineProp('toy_feather_wand', 'toy', 0.75, ['idle', 'sway']);
 defineProp('toy_plush_mouse', 'toy', 0.42, ['idle', 'wiggle']);
 defineProp('toy_fish_pillow', 'toy', 0.55, ['idle', 'squish']);
 defineProp('toy_laser_orb', 'toy', 0.7, ['idle', 'pulse']);
+defineProp('toy_ps1_console', 'toy', 0.48, ['idle', 'interact']);
+REGISTRY.set('toy_ps1_console', {
+  id: 'toy_ps1_console',
+  category: 'toy',
+  glbUrl: './models/arcade/toy_ps1_console.glb',
+  status: 'ready',
+  targetHeightUnits: 0.48,
+  expectedClips: ['idle', 'interact'],
+});
+REGISTRY.set('decor_crt_tv', {
+  id: 'decor_crt_tv',
+  category: 'furniture',
+  glbUrl: './models/arcade/decor_crt_tv.glb',
+  status: 'ready',
+  targetHeightUnits: 0.92,
+  expectedClips: ['idle'],
+});
+REGISTRY.set('disc_paw_cd', {
+  id: 'disc_paw_cd',
+  category: 'toy',
+  glbUrl: './models/arcade/disc_paw_cd.glb',
+  status: 'ready',
+  targetHeightUnits: 0.42,
+  expectedClips: ['idle'],
+});
 
 // 4 Unlockable Homes
 defineHome('home_sunny_attic');
@@ -222,4 +247,95 @@ export function registerGlbModel(
     expectedClips: overrides.expectedClips ?? ['idle'],
     element: overrides.element,
   });
+}
+
+// Alias 7 element-variant cats to their element's real rigged TripoSG GLB
+const VARIANT_GLB_ALIASES: Record<string, string> = {
+  cat_calico: './models/cats/cat_tabby.glb',
+  cat_sage: './models/cats/cat_mint.glb',
+  cat_mochi: './models/cats/cat_berry.glb',
+  cat_comet: './models/cats/cat_sky.glb',
+  cat_velvet: './models/cats/cat_plum.glb',
+  cat_sol: './models/cats/cat_tabby.glb',
+  cat_nebula: './models/cats/cat_plum.glb',
+};
+
+// Mark TripoSG-generated GLBs shipped in public/models/ as ready for direct loading.
+const READY_GLB_IDS: readonly string[] = [
+  // Wave 1: 5 core rigged & animated cats
+  'cat_tabby',
+  'cat_mint',
+  'cat_berry',
+  'cat_sky',
+  'cat_plum',
+  // Wave 3: 15 unique rigged & animated cats
+  'cat_honey',
+  'cat_matcha',
+  'cat_sorbet',
+  'cat_breeze',
+  'cat_pepper',
+  'cat_citrus',
+  'cat_basil',
+  'cat_macaron',
+  'cat_fjord',
+  'cat_croissant',
+  'cat_bamboo',
+  'cat_lychee',
+  'cat_glacier',
+  'cat_aurora',
+  'cat_amethyst',
+  // Element-variant cats reusing their matching element's rigged TripoSG GLB
+  'cat_calico',
+  'cat_sage',
+  'cat_mochi',
+  'cat_comet',
+  'cat_velvet',
+  'cat_sol',
+  'cat_nebula',
+  // Wave 1: 5 double-sided paws
+  'paw_sun',
+  'paw_mint',
+  'paw_berry',
+  'paw_sky',
+  'paw_plum',
+  // Wave 1 & 2: Gacha machine, capsule & all 15 home props
+  'gacha_machine',
+  'gacha_capsule',
+  'furn_wicker_basket',
+  'furn_pastel_sofa',
+  'furn_bookshelf_nook',
+  'furn_window_hammock',
+  'furn_tea_table',
+  'furn_royal_canopy',
+  'scratch_sisal_post',
+  'scratch_cactus_tower',
+  'scratch_mushroom_house',
+  'scratch_celestial_castle',
+  'toy_yarn_ball',
+  'toy_feather_wand',
+  'toy_plush_mouse',
+  'toy_fish_pillow',
+  'toy_laser_orb',
+  'toy_ps1_console',
+  'decor_crt_tv',
+  'disc_paw_cd',
+  // All 4 hollow 3-wall + floor cutaway diorama rooms
+  'home_sunny_attic',
+  'home_matcha_veranda',
+  'home_berry_patisserie',
+  'home_starlight_observatory',
+];
+
+for (const [aliasId, glbUrl] of Object.entries(VARIANT_GLB_ALIASES)) {
+  const entry = REGISTRY.get(aliasId);
+  if (entry) {
+    entry.glbUrl = glbUrl;
+  }
+}
+
+for (const readyId of READY_GLB_IDS) {
+  const entry = REGISTRY.get(readyId);
+  if (entry) {
+    entry.status = 'ready';
+  }
 }

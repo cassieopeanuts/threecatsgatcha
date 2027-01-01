@@ -13,6 +13,7 @@ import {
   getEffectivePassiveValue,
 } from '../gacha/abilities.ts';
 import { CAT_CATALOG } from '../gacha/catalog.ts';
+import { getCatBattleStats, getNextRankXp } from '../gacha/progression.ts';
 import { canUpgradeOwnedCat, getUpgradeShardCost } from '../gacha/roller.ts';
 import { t, type TranslationKey } from '../i18n/index.ts';
 import { icon, renderCozyRibbonBanner } from './icons.ts';
@@ -193,14 +194,54 @@ export function renderCollectionView(
   const heroIs3D = hasReady3DModel(heroCat.id);
 
   let heroActionHtml = '';
+  const heroXp = state.catXp?.[heroCat.id] ?? 0;
+  const heroStats = getCatBattleStats(
+    heroCat,
+    heroOwned,
+    heroXp,
+    state.homeBonuses.comfort,
+  );
+  const heroNextXp = getNextRankXp(heroXp);
+
   if (heroIsOwned && heroOwned) {
     const isMaxLevel = heroOwned.level >= GAME_CONFIG.gacha.maxCatLevel;
     const upgradeCost = getUpgradeShardCost(heroOwned.level);
     const canUpgrade = canUpgradeOwnedCat(heroOwned);
+    const xpPct =
+      heroNextXp > 0 ? Math.min(100, Math.round((heroXp / heroNextXp) * 100)) : 100;
     heroActionHtml = `
+      <div class="paw-unlock-box" data-testid="hero-xp-box">
+        <div class="paw-unlock-row">
+          <span class="hero-pwr-pill" data-testid="hero-power-rank">${escapeHtml(
+            t(locale, 'collection.powerRank', {
+              rank: heroStats.pawRank,
+              power: heroStats.powerScore,
+            }),
+          )}</span>
+          <span class="paw-progress-text">${escapeHtml(
+            t(locale, 'collection.pawXp', {
+              current: heroXp,
+              target: heroNextXp,
+            }),
+          )}</span>
+        </div>
+        <div class="paw-progress-track">
+          <div class="paw-progress-fill paw-fill--${heroCat.element}" style="width: ${xpPct}%"></div>
+        </div>
+        <div class="hero-battle-stats" data-testid="hero-battle-stats">
+          ${escapeHtml(
+            t(locale, 'collection.battleStats', {
+              hp: heroStats.maxHp,
+              atk: heroStats.attack,
+              def: heroStats.defense,
+              spd: heroStats.speed,
+            }),
+          )}
+        </div>
+      </div>
       <div class="hero-cat-meta-strip">
         <span>${escapeHtml(t(locale, 'collection.shards', { count: heroOwned.shards }))}</span>
-        <span class="unlock-via-tag">${escapeHtml(t(locale, UNLOCK_VIA_KEYS[heroOwned.unlockedVia]))}</span>
+        <span class="unlock-via-tag">${escapeHtml(t(locale, UNLOCK_VIA_KEYS[heroOwned.unlockedVia] ?? UNLOCK_VIA_KEYS.gacha))}</span>
         ${heroIs3D ? `<span class="model-tag is-3d">${escapeHtml(t(locale, 'collection.model3dReady'))}</span>` : ''}
       </div>
       <div class="hero-cat-actions">
@@ -242,7 +283,7 @@ export function renderCollectionView(
         <div class="paw-unlock-row">
           <span class="locked-pill">${escapeHtml(t(locale, 'collection.locked'))}</span>
           <span class="paw-progress-text">${escapeHtml(
-            t(locale, 'collection.pawProgress', {
+            t(locale, 'collection.unlockProgress', {
               current: pawCurrent,
               target: heroCat.pawUnlockTarget,
             }),
@@ -311,6 +352,13 @@ export function renderCollectionView(
         100,
         Math.round((pawCurrent / cat.pawUnlockTarget) * 100),
       );
+      const catXp = state.catXp?.[cat.id] ?? 0;
+      const catStats = getCatBattleStats(
+        cat,
+        owned,
+        catXp,
+        state.homeBonuses.comfort,
+      );
 
       return `
         <article
@@ -344,8 +392,8 @@ export function renderCollectionView(
             <div class="cozy-tile-name">${escapeHtml(t(locale, cat.nameKey))}</div>
             ${
               isOwned
-                ? renderStars(stars)
-                : `<div class="cozy-tile-prog"><span class="paw-fill--${cat.element}" style="width: ${pawPct}%"></span></div>`
+                ? `${renderStars(stars)}<div class="cozy-tile-pwr">PWR ${catStats.powerScore}</div>`
+                : `<div class="cozy-tile-prog"><span class="paw-fill--${cat.element}" style="width: ${pawPct}%"></span></div><div class="cozy-tile-prog-num">${pawCurrent}/${cat.pawUnlockTarget}</div>`
             }
           </button>
 

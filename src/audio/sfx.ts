@@ -1,4 +1,6 @@
 import type { Rarity } from '../core/types.ts';
+import { chiptune } from './chiptune.ts';
+import { musicManager } from './musicManager.ts';
 
 const MUTE_STORAGE_KEY = 'threecatsgatcha.muted.v1';
 
@@ -11,6 +13,8 @@ class SoundEngine {
 
   constructor() {
     this.muted = this.loadMutedPreference();
+    musicManager.setMuted(this.muted);
+    chiptune.setMuted(this.muted);
   }
 
   private loadMutedPreference(): boolean {
@@ -38,6 +42,8 @@ class SoundEngine {
   public setMuted(value: boolean): void {
     this.muted = value;
     this.saveMutedPreference(value);
+    musicManager.setMuted(value);
+    chiptune.setMuted(value);
   }
 
   public toggleMuted(): boolean {
@@ -259,6 +265,38 @@ class SoundEngine {
         gain: 0.065,
         delaySec: i * 0.12,
       });
+    });
+  }
+
+  public playPs1BootChime(): void {
+    // Cozy warm retro synth chord inspired by classic 1990s console boot-ups
+    this.playTone(261.63, 0.85, { type: 'sine', gain: 0.06, delaySec: 0.0 });
+    this.playTone(392.0, 0.85, { type: 'triangle', gain: 0.05, delaySec: 0.06 });
+    this.playTone(523.25, 0.9, { type: 'sine', gain: 0.045, delaySec: 0.18 });
+    this.playTone(659.25, 0.9, { type: 'triangle', gain: 0.045, delaySec: 0.28 });
+    this.playTone(783.99, 1.05, { type: 'sine', gain: 0.04, delaySec: 0.4 });
+  }
+
+  public playArcadeJump(): void {
+    this.playTone(310, 0.13, { type: 'triangle', gain: 0.065, slideToFreq: 680 });
+  }
+
+  public playArcadeCatch(): void {
+    this.playTone(660, 0.09, { type: 'sine', gain: 0.06, slideToFreq: 990 });
+  }
+
+  public playArcadeHit(): void {
+    this.playTone(170, 0.18, { type: 'sawtooth', gain: 0.055, slideToFreq: 75 });
+  }
+
+  public playArcadeStack(combo: number): void {
+    const hz = PENTATONIC_HZ[combo % PENTATONIC_HZ.length] * (combo >= 7 ? 1.5 : 1);
+    this.playTone(hz, 0.16, { type: 'triangle', gain: 0.075 });
+  }
+
+  public playArcadeWin(): void {
+    [523.25, 659.25, 783.99, 1046.5, 1318.5].forEach((hz, i) => {
+      this.playTone(hz, 0.22, { type: 'triangle', gain: 0.07, delaySec: i * 0.07 });
     });
   }
 }

@@ -57,6 +57,48 @@ interface SavedMaterialAppearance {
 }
 
 const loader = new GLTFLoader();
+const CLIP_ALIASES: Record<string, readonly string[]> = {
+  idle: ['idle', 'sit', 'tail_wag'],
+  happy: ['happy', 'dance', 'wave', 'tail_wag', 'jump', 'idle'],
+  pet: ['pet', 'tail_wag', 'wave', 'jump', 'idle'],
+  skill: ['skill', 'cast_spell', 'attack', 'heavy_attack', 'roar', 'jump', 'wave', 'idle'],
+  sleep: ['sleep', 'sit', 'crouch', 'idle'],
+  cast_sweep: ['cast_sweep', 'attack', 'cast_spell', 'heavy_attack', 'wave', 'idle'],
+  cast_pounce: ['cast_pounce', 'jump', 'attack', 'heavy_attack', 'cast_spell', 'idle'],
+  cast_channel: ['cast_channel', 'cast_spell', 'roar', 'float_spin', 'wave', 'idle'],
+  cast_swirl: ['cast_swirl', 'float_spin', 'dance', 'cast_spell', 'wave', 'idle'],
+  cast_bless: ['cast_bless', 'cast_spell', 'wave', 'dance', 'idle'],
+  interact: ['interact', 'float_spin', 'jump', 'idle'],
+  roll: ['roll', 'dodge_roll', 'float_spin', 'interact', 'idle'],
+  sway: ['sway', 'wave', 'idle'],
+  wiggle: ['wiggle', 'tail_wag', 'interact', 'idle'],
+  squish: ['squish', 'crouch', 'jump', 'idle'],
+  pulse: ['pulse', 'float_spin', 'interact', 'idle'],
+  drop: ['drop', 'jump', 'idle'],
+  wobble: ['wobble', 'dodge_roll', 'hit', 'interact', 'idle'],
+  open: ['open', 'interact', 'jump', 'idle'],
+  crank: ['crank', 'interact', 'attack', 'idle'],
+  dispense: ['dispense', 'interact', 'jump', 'idle'],
+  squish_paw: ['squish', 'crouch', 'idle'],
+  flip: ['flip', 'float_spin', 'dodge_roll', 'idle'],
+};
+
+function resolveClipAction(
+  actions: Map<string, THREE.AnimationAction>,
+  clipName: string,
+): THREE.AnimationAction | undefined {
+  const key = clipName.toLowerCase();
+  const direct = actions.get(key);
+  if (direct) return direct;
+  const aliases = CLIP_ALIASES[key];
+  if (aliases) {
+    for (const alias of aliases) {
+      const match = actions.get(alias);
+      if (match) return match;
+    }
+  }
+  return actions.get('idle') ?? actions.values().next().value;
+}
 const gltfCache = new Map<string, Promise<CachedGltfEntry | null>>();
 
 function loadGltfCached(url: string): Promise<CachedGltfEntry | null> {
@@ -194,7 +236,7 @@ function createActorInstance(params: {
     activeAction: null,
 
     playClip: (clipName: string, durationSec = 0.2, loopOnce = false) => {
-      const next = actions.get(clipName.toLowerCase());
+      const next = resolveClipAction(actions, clipName);
       if (!next) return;
 
       next.setLoop(loopOnce ? THREE.LoopOnce : THREE.LoopRepeat, loopOnce ? 1 : Infinity);
@@ -465,6 +507,30 @@ export function spawnProceduralActor3D(
  * Unified 3D actor spawner: tries `trySpawnActor3D` when `hasReady3DModel(id)`
  * is `true`, otherwise (or on GLB load failure) returns the procedural 3D actor.
  */
+export async function loadStandaloneGlb(
+  url: string,
+  targetHeightUnits: number,
+  position: THREE.Vector3 = new THREE.Vector3(),
+): Promise<THREE.Group | null> {
+  const loaded = await loadGltfCached(url);
+  if (!loaded) return null;
+  const wrapper = new THREE.Group();
+  wrapper.position.copy(position);
+  const modelGroup = new THREE.Group();
+  const cloned = SkeletonUtils.clone(loaded.scene);
+  cloned.traverse((node) => {
+    if ((node as THREE.Mesh).isMesh) {
+      const m = node as THREE.Mesh;
+      m.castShadow = true;
+      m.receiveShadow = true;
+    }
+  });
+  modelGroup.add(cloned);
+  groundAndNormalizeModel(modelGroup, targetHeightUnits);
+  wrapper.add(modelGroup);
+  return wrapper;
+}
+
 export async function spawnActor3D(
   id: string,
   position: THREE.Vector3 = new THREE.Vector3(),

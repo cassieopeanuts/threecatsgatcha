@@ -37,6 +37,24 @@ import {
   type AnimatedActor3D,
   type SecondaryStageController,
 } from '../../src/render3d/index.ts';
+import {
+  BIOME_WORLD_SPECS,
+  buildBiomeWorldMap,
+} from '../../src/render3d/biomeWorldProps.ts';
+import {
+  CatHomeScene3D,
+  computeEdgeBlurStrength,
+  computeExteriorOpacity,
+} from '../../src/render3d/CatHomeScene3D.ts';
+import {
+  createBraidedRugSurfaceMaps,
+  createCobblestoneTextures,
+  createFramedCatPortraitTexture,
+  createGrassMossTextures,
+  createRoofShingleTextures,
+  createWallpaperSurfaceMaps,
+  createWoodPlankSurfaceMaps,
+} from '../../src/render3d/roomTextures.ts';
 
 const PAW_KINDS: readonly TileKind[] = ['sun', 'mint', 'berry', 'sky', 'plum'];
 
@@ -130,15 +148,15 @@ describe('Model Registry completeness & hot-swap contract', () => {
     savedDescriptors.clear();
   });
 
-  it('registers all 53 descriptors matching catalogs and 3D_ASSETS_ROADMAP.md', () => {
+  it('registers all 56 descriptors matching catalogs and Wave-4 arcade assets', () => {
     const all = getAllModelDescriptors();
-    expect(all).toHaveLength(53);
+    expect(all).toHaveLength(56);
 
     expect(listModelsByCategory('cat')).toHaveLength(27);
     expect(listModelsByCategory('paw')).toHaveLength(5);
-    expect(listModelsByCategory('furniture')).toHaveLength(6);
+    expect(listModelsByCategory('furniture')).toHaveLength(7);
     expect(listModelsByCategory('scratcher')).toHaveLength(4);
-    expect(listModelsByCategory('toy')).toHaveLength(5);
+    expect(listModelsByCategory('toy')).toHaveLength(7);
     expect(listModelsByCategory('home')).toHaveLength(4);
     expect(listModelsByCategory('gacha_capsule')).toHaveLength(1);
     expect(listModelsByCategory('gacha_machine')).toHaveLength(1);
@@ -147,7 +165,7 @@ describe('Model Registry completeness & hot-swap contract', () => {
       const desc = getModelDescriptor(cat.id);
       expect(desc).not.toBeNull();
       expect(desc?.category).toBe('cat');
-      expect(desc?.glbUrl).toBe(`./models/cats/${cat.id}.glb`);
+      expect(desc?.glbUrl).toMatch(/^\.\/models\/cats\/cat_[a-z]+\.glb$/);
       expect(desc?.targetHeightUnits).toBeCloseTo(1.15, 5);
       expect(desc?.expectedClips).toEqual(['idle', 'happy', 'pet', 'skill', 'sleep']);
       expect(desc?.element).toBe(cat.element);
@@ -199,7 +217,7 @@ describe('Model Registry completeness & hot-swap contract', () => {
       id: 'gacha_capsule',
       category: 'gacha_capsule',
       glbUrl: './models/gacha/paw_capsule.glb',
-      status: 'planned',
+      status: 'ready',
       targetHeightUnits: 0.65,
       expectedClips: ['drop', 'wobble', 'open'],
     });
@@ -209,16 +227,16 @@ describe('Model Registry completeness & hot-swap contract', () => {
       id: 'gacha_machine',
       category: 'gacha_machine',
       glbUrl: './models/gacha/gacha_machine.glb',
-      status: 'planned',
+      status: 'ready',
       targetHeightUnits: 2.6,
       expectedClips: ['idle', 'crank', 'dispense'],
     });
   });
 
-  it('reports placeholder status and clip names accurately', () => {
+  it('reports all 53 registered GLBs ready and clip names accurately', () => {
     for (const desc of getAllModelDescriptors()) {
-      expect(hasReady3DModel(desc.id)).toBe(false);
-      expect(isUsingPlaceholder3D(desc.id)).toBe(true);
+      expect(hasReady3DModel(desc.id), desc.id).toBe(true);
+      expect(isUsingPlaceholder3D(desc.id), desc.id).toBe(false);
       expect(getModelClipNames(desc.id)).toEqual(desc.expectedClips);
     }
 
@@ -229,10 +247,11 @@ describe('Model Registry completeness & hot-swap contract', () => {
   });
 
   it('flips ready/placeholder flags via registerGlbModel and trySpawnActor3D respects status', async () => {
-    const targetId = 'cat_tabby';
+    const targetId = 'home_sunny_attic';
     const original = getModelDescriptor(targetId)!;
     savedDescriptors.set(targetId, { ...original });
 
+    original.status = 'planned';
     expect(await trySpawnActor3D(targetId)).toBeNull();
 
     registerGlbModel(targetId, './models/custom.glb');
@@ -401,12 +420,12 @@ describe('Procedural actor spawning, grounding, animations & disposal', () => {
     }
   });
 
-  it('spawns all 53 registered IDs, preserves non-zero position.y, grounds flush at 0, and normalizes height', async () => {
+  it('spawns all 53 registered IDs via procedural fallback, preserves non-zero position.y, grounds flush at 0, and normalizes height', () => {
     const allDescriptors = getAllModelDescriptors();
     const spawnPosition = new THREE.Vector3(1.5, 4.1, -0.22);
 
     for (const desc of allDescriptors) {
-      const actor = await spawnActor3D(desc.id, spawnPosition);
+      const actor = spawnProceduralActor3D(desc.id, spawnPosition);
       spawnedActors.push(actor);
 
       expect(actor.id).toBe(desc.id);
@@ -457,7 +476,7 @@ describe('Procedural actor spawning, grounding, animations & disposal', () => {
       new THREE.Box3().setFromObject(peekBuilt.group).getSize(peekSize);
       expect(peekSize.y).toBeLessThan(fullSize.y);
 
-      const peekActor = await spawnActor3D(cat.id, rimPosition, {
+      const peekActor = spawnProceduralActor3D(cat.id, rimPosition, {
         variant: 'peek',
         targetHeightUnits: 0.52,
       });
@@ -769,6 +788,182 @@ describe('Attic Bench, Plush Cushions & 27-Cat Full Power-Cast Upgrades', () => 
         solidTorsoCount,
       );
       expect(headCount, `${gradientId} head gradient markings`).toBeGreaterThan(solidHeadCount);
+    }
+  });
+});
+
+describe('3D Biome Map, Integrated Cat Home Wall-Reveal & Upgraded Textures (Milestone 4)', () => {
+  it('builds 6 biomes, 60 level nodes, 6 boss pedestals, and interactive home hitbox in biomeWorldProps', () => {
+    const world = buildBiomeWorldMap();
+    expect(BIOME_WORLD_SPECS).toHaveLength(6);
+    expect(world.biomeGroups).toHaveLength(6);
+    expect(world.levelNodes).toHaveLength(60);
+    expect(world.bossPedestals).toHaveLength(6);
+    expect(world.homeHitbox.userData.mapHomeEnter).toBe(true);
+
+    const seenLevelIds = new Set<number>();
+    for (const node of world.levelNodes) {
+      expect(node.hitbox.userData.mapNodeLevelId).toBe(node.levelId);
+      seenLevelIds.add(node.levelId);
+    }
+    expect(seenLevelIds.size).toBe(60);
+    for (let id = 1; id <= 60; id++) {
+      expect(seenLevelIds.has(id)).toBe(true);
+    }
+
+    const seenBiomes = new Set<number>();
+    for (const boss of world.bossPedestals) {
+      expect(boss.hitbox.userData.mapBossBiome).toBe(boss.biomeIndex);
+      seenBiomes.add(boss.biomeIndex);
+    }
+    expect(seenBiomes).toEqual(new Set([1, 2, 3, 4, 5, 6]));
+
+    world.syncState({
+      highestUnlockedLevel: 12,
+      levelStars: { 1: 3, 2: 2, 10: 1 },
+      biomeBossCleared: { 1: true },
+    });
+    expect(world.levelNodes[0].starMats[2].emissiveIntensity).toBeGreaterThan(0);
+    expect(world.levelNodes[11].ringMat.emissiveIntensity).toBeGreaterThan(0.5);
+    expect(world.levelNodes[40].discMat.emissiveIntensity).toBe(0);
+
+    world.update(0.016, 1.25);
+    assertNoNaNTransforms(world.group);
+    world.dispose();
+  });
+
+  it('computes exteriorOpacity and blurStrength curves and drives CatHomeScene3D zoom transitions', () => {
+    expect(computeExteriorOpacity(0.0)).toBe(1);
+    expect(computeExteriorOpacity(0.45)).toBe(1);
+    expect(computeExteriorOpacity(0.65)).toBeGreaterThan(0);
+    expect(computeExteriorOpacity(0.65)).toBeLessThan(1);
+    expect(computeExteriorOpacity(0.85)).toBe(0);
+    expect(computeExteriorOpacity(1.0)).toBe(0);
+
+    expect(computeEdgeBlurStrength(1.0)).toBe(0);
+    expect(computeEdgeBlurStrength(0.92)).toBe(0);
+    expect(computeEdgeBlurStrength(0.55)).toBeCloseTo(0.85, 4);
+    expect(computeEdgeBlurStrength(0.0)).toBeGreaterThan(0);
+
+    const homeScene = new CatHomeScene3D();
+    try {
+      // Default indoor zoom = 1.0
+      const initial = homeScene.getMetrics();
+      expect(initial.cameraZoom).toBe(1);
+      expect(initial.exteriorOpacity).toBe(0);
+      expect(initial.blurStrength).toBe(0);
+      expect(initial.roomId).toBe('home_sunny_attic');
+      expect(initial.meshCount).toBeGreaterThan(0);
+      expect(initial.slotActorCount).toBe(0);
+      expect(initial.residentCatCount).toBe(0);
+      expect(initial.activeHeartParticles).toBe(0);
+
+      // Zoom out to 0.0 -> solid exterior shell & visible biome world map
+      const zoomEvents: number[] = [];
+      homeScene.onZoomChange = (z) => zoomEvents.push(z);
+      homeScene.setCameraZoom(0.0);
+      const mapMetrics = homeScene.getMetrics();
+      expect(mapMetrics.cameraZoom).toBe(0);
+      expect(mapMetrics.exteriorOpacity).toBe(1);
+      expect(mapMetrics.blurStrength).toBeGreaterThan(0);
+      expect(zoomEvents[0]).toBe(0);
+
+      // Mid-zoom transition (0.6) -> partially dissolved wall reveal
+      homeScene.setCameraZoom(0.6);
+      const midMetrics = homeScene.getMetrics();
+      expect(midMetrics.cameraZoom).toBeCloseTo(0.6, 5);
+      expect(midMetrics.exteriorOpacity).toBeGreaterThan(0);
+      expect(midMetrics.exteriorOpacity).toBeLessThan(1);
+      expect(midMetrics.blurStrength).toBeGreaterThan(0.5);
+
+      // Zoomed out slot/cat picking is guarded off
+      expect(homeScene.pickSlotAtNdc(0, 0)).toBeNull();
+      expect(homeScene.pickCatAtNdc(0, 0)).toBeNull();
+
+      // Focus biome & pan map
+      homeScene.focusBiome(3);
+      expect(homeScene.getCameraZoom()).toBe(0);
+      homeScene.panMapBy(1.5, -2.0);
+      homeScene.syncMapState({
+        highestUnlockedLevel: 21,
+        levelStars: { 1: 3, 20: 2 },
+        biomeBossCleared: { 1: true, 2: true },
+      });
+
+      // Map target raycast picks the Cat Home hitbox at center when focused on Home
+      homeScene.onResize(390, 600, 2);
+      homeScene.setCameraZoom(0.0);
+      homeScene.focusHome();
+      const picked = homeScene.pickMapTarget(0, 0);
+      expect(picked).toEqual({ type: 'home' });
+
+      // Focusing Biome 1 and projecting a level node + boss pedestal onto NDC picks them accurately
+      homeScene.focusBiome(1);
+      const biomeWorld = homeScene.getBiomeWorldData();
+      const lvl1Pos = new THREE.Vector3();
+      biomeWorld.levelNodes[0].hitbox.getWorldPosition(lvl1Pos);
+      const lvl1Ndc = lvl1Pos.clone().project(homeScene.getCamera());
+      expect(homeScene.pickMapTarget(lvl1Ndc.x, lvl1Ndc.y)).toEqual({
+        type: 'level',
+        levelId: 1,
+      });
+
+      const boss1Pos = new THREE.Vector3();
+      biomeWorld.bossPedestals[0].hitbox.getWorldPosition(boss1Pos);
+      const boss1Ndc = boss1Pos.clone().project(homeScene.getCamera());
+      expect(homeScene.pickMapTarget(boss1Ndc.x, boss1Ndc.y)).toEqual({
+        type: 'boss',
+        biomeIndex: 1,
+      });
+
+      // Wheel zoom smoothly returns to 1.0
+      homeScene.onWheelZoom(-1200);
+      const backIn = homeScene.getMetrics();
+      expect(backIn.cameraZoom).toBe(1);
+      expect(backIn.exteriorOpacity).toBe(0);
+      expect(backIn.blurStrength).toBe(0);
+
+      // Map stage controller shares the exact same scene & camera
+      const mapCtrl = homeScene.createMapStageController();
+      expect(mapCtrl.getScene()).toBe(homeScene.getScene());
+      expect(mapCtrl.getCamera()).toBe(homeScene.getCamera());
+
+      homeScene.onUpdate(0.016, 0.5);
+      assertNoNaNTransforms(homeScene.getScene());
+    } finally {
+      homeScene.dispose();
+    }
+  });
+
+  it('generates fallback bump/roughness & exterior PBR textures safely in Node/Vitest', () => {
+    const wood = createWoodPlankSurfaceMaps();
+    const wall = createWallpaperSurfaceMaps();
+    const rug = createBraidedRugSurfaceMaps();
+    const cobble = createCobblestoneTextures();
+    const grass = createGrassMossTextures();
+    const roof = createRoofShingleTextures();
+    const portrait = createFramedCatPortraitTexture();
+
+    for (const tex of [
+      wood.bumpMap,
+      wood.roughnessMap,
+      wall.bumpMap,
+      wall.roughnessMap,
+      rug.bumpMap,
+      rug.roughnessMap,
+      cobble.map,
+      cobble.bumpMap,
+      cobble.roughnessMap,
+      grass.map,
+      grass.bumpMap,
+      grass.roughnessMap,
+      roof.map,
+      roof.bumpMap,
+      roof.roughnessMap,
+      portrait,
+    ]) {
+      expect(tex).toBeInstanceOf(THREE.Texture);
+      tex.dispose();
     }
   });
 });

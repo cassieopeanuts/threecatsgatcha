@@ -11,6 +11,7 @@ import {
   getEffectivePassiveValue,
 } from '../gacha/abilities.ts';
 import { CAT_BY_ID } from '../gacha/catalog.ts';
+import { getCatBattleStats, getNextRankXp } from '../gacha/progression.ts';
 import { t, type TranslationKey } from '../i18n/index.ts';
 
 const RARITY_KEYS: Record<Rarity, TranslationKey> = {
@@ -109,6 +110,58 @@ export function renderCatDetailModal(
     ? t(locale, 'lore.unlockTipOwned')
     : t(locale, 'lore.unlockTipLocked', { element: elementLabel });
 
+  const catXp = state.catXp?.[cat.id] ?? 0;
+  const stats = getCatBattleStats(cat, owned, catXp, state.homeBonuses.comfort);
+  const nextXp = getNextRankXp(catXp);
+  const pawCurrent = Math.min(
+    cat.pawUnlockTarget,
+    state.pawProgress[cat.id] ?? 0,
+  );
+  const progPct = isOwned
+    ? nextXp > 0
+      ? Math.min(100, Math.round((catXp / nextXp) * 100))
+      : 100
+    : Math.min(100, Math.round((pawCurrent / cat.pawUnlockTarget) * 100));
+
+  const progressionHtml = isOwned
+    ? `
+      <div class="lore-section">
+        <div class="lore-section-title">${escapeHtml(
+          t(locale, 'collection.powerRank', {
+            rank: stats.pawRank,
+            power: stats.powerScore,
+          }),
+        )}</div>
+        <div class="lore-ability-desc">${escapeHtml(
+          t(locale, 'collection.pawXp', { current: catXp, target: nextXp }),
+        )}</div>
+        <div class="paw-progress-track" style="margin:4px 0;">
+          <div class="paw-progress-fill paw-fill--${cat.element}" style="width: ${progPct}%"></div>
+        </div>
+        <div class="lore-ability-desc">${escapeHtml(
+          t(locale, 'collection.battleStats', {
+            hp: stats.maxHp,
+            atk: stats.attack,
+            def: stats.defense,
+            spd: stats.speed,
+          }),
+        )}</div>
+      </div>
+    `
+    : `
+      <div class="lore-section">
+        <div class="lore-section-title">${escapeHtml(
+          t(locale, 'collection.unlockProgress', {
+            current: pawCurrent,
+            target: cat.pawUnlockTarget,
+          }),
+        )}</div>
+        <div class="paw-progress-track" style="margin:4px 0;">
+          <div class="paw-progress-fill paw-fill--${cat.element}" style="width: ${progPct}%"></div>
+        </div>
+      </div>
+    `;
+
   container.innerHTML = `
     <div class="modal-backdrop" data-testid="cat-detail-modal">
       <div class="modal-card modal-card--lore modal-card--${cat.rarity}" role="dialog" aria-modal="true" aria-label="${escapeHtml(t(locale, cat.nameKey))}">
@@ -168,6 +221,8 @@ export function renderCatDetailModal(
             ${scalingHtml}
           </div>
         </div>
+
+        ${progressionHtml}
 
         <p class="lore-unlock-tip">${escapeHtml(unlockTip)}</p>
 

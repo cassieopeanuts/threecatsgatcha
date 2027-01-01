@@ -273,4 +273,99 @@ describe('Gate 2 regression suite', () => {
       }
     }
   });
+
+  it('migrates v2/v3 saves to v4 with biomeBossCleared auto-unlock, catXp, battleTeamIds, and expired arcade window reset', () => {
+    const pastTs = Date.now() - 10_000;
+    const v3Payload = JSON.stringify({
+      version: 3,
+      locale: 'en',
+      highestUnlockedLevel: 23,
+      clearedLevelIds: [1, 10, 20, 22],
+      spins: 2,
+      coins: 150,
+      pity: { sinceSR: 1, sinceSSR: 5, totalPulls: 5 },
+      collection: {
+        cat_tabby: { id: 'cat_tabby', count: 1, shards: 0, level: 2, unlockedVia: 'starter' },
+        cat_mint: { id: 'cat_mint', count: 1, shards: 0, level: 1, unlockedVia: 'gacha' },
+      },
+      pawProgress: { cat_sage: 320 },
+      equippedCatIds: ['cat_tabby', 'cat_mint'],
+      currentLevelId: 23,
+      arcadeLives: 99,
+      arcadeLockedUntilMs: pastTs,
+      arcadeResetAtMs: pastTs,
+    });
+
+    (globalThis as Record<string, unknown>).window = createMockWindow('', {
+      [GAME_CONFIG.storageKey]: v3Payload,
+    });
+
+    const store = new GameStore({ rng: createRng(515), skipStorage: false });
+    const snap = store.getSnapshot();
+    expect(snap.biomeBossCleared[1]).toBe(true);
+    expect(snap.biomeBossCleared[2]).toBe(true);
+    expect(snap.biomeBossCleared[3]).toBeUndefined();
+    expect(snap.battleTeamIds).toEqual(['cat_tabby', 'cat_mint']);
+    expect(snap.catXp.cat_tabby).toBe(0);
+    // Expired lockout resets arcadeLives back to 3 on load
+    expect(snap.arcadeLives).toBe(3);
+    expect(snap.arcadeLockedUntilMs).toBeNull();
+    expect(store.isBiomeUnlocked(1)).toBe(true);
+    expect(store.isBiomeUnlocked(2)).toBe(true);
+    expect(store.isBiomeUnlocked(3)).toBe(true);
+    expect(store.isBiomeUnlocked(4)).toBe(false);
+  });
+
+  it('enforces biome boss gating after Level 10 until recordBiomeBossVictory (or ?unlockBiomes=1)', () => {
+    const v4AtLevel10 = JSON.stringify({
+      version: 4,
+      locale: 'en',
+      highestUnlockedLevel: 10,
+      clearedLevelIds: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+      biomeBossCleared: {},
+      spins: 0,
+      coins: 0,
+      pity: { sinceSR: 0, sinceSSR: 0, totalPulls: 0 },
+      collection: {
+        cat_tabby: { id: 'cat_tabby', count: 1, shards: 0, level: 1, unlockedVia: 'starter' },
+      },
+      pawProgress: {},
+      equippedCatIds: ['cat_tabby'],
+      battleTeamIds: ['cat_tabby'],
+      currentLevelId: 10,
+    });
+
+    (globalThis as Record<string, unknown>).window = createMockWindow('', {
+      [GAME_CONFIG.storageKey]: v4AtLevel10,
+    });
+    const store = new GameStore({ rng: createRng(616), skipStorage: false });
+    expect(store.isBiomeUnlocked(1)).toBe(true);
+    expect(store.isBiomeUnlocked(2)).toBe(false);
+    expect(store.canChallengeBiomeBoss(1)).toBe(true);
+    expect(store.startLevel(11)).toBe(false);
+
+    expect(
+      store.recordBiomeBossVictory(1, { coins: 120, spins: 2, bonusXp: 300 }),
+    ).toBe(true);
+    const afterBoss = store.getSnapshot();
+    expect(afterBoss.biomeBossCleared[1]).toBe(true);
+    expect(afterBoss.highestUnlockedLevel).toBe(11);
+    expect(afterBoss.coins).toBe(120);
+    expect(afterBoss.spins).toBe(2);
+    expect(afterBoss.catXp.cat_tabby).toBe(300);
+    expect(store.isBiomeUnlocked(2)).toBe(true);
+    expect(store.startLevel(11)).toBe(true);
+
+    // ?unlockBiomes=1 allows starting Biome 2+ without boss clear
+    (globalThis as Record<string, unknown>).window = createMockWindow('?unlockBiomes=1', {
+      [GAME_CONFIG.storageKey]: JSON.stringify({
+        ...JSON.parse(v4AtLevel10),
+        highestUnlockedLevel: 21,
+      }),
+    });
+    const debugStore = new GameStore({ rng: createRng(717), skipStorage: false });
+    expect(debugStore.isBiomeUnlocked(2)).toBe(true);
+    expect(debugStore.isBiomeUnlocked(3)).toBe(true);
+    expect(debugStore.startLevel(11)).toBe(true);
+  });
 });

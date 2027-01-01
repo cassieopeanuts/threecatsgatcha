@@ -13,12 +13,21 @@ import type {
   TileKind,
 } from '../../src/core/types.ts';
 import {
+  BASE_PAW_POINTS,
+  CAT_BY_ID,
   CAT_CATALOG,
   PAW_UNLOCK_TARGETS,
+  PAW_XP_MAX_CAP,
   STANDARD_BANNER,
   UNIFIED_ITEM_BY_ID,
   UNIFIED_ROULETTE_POOL,
 } from '../../src/gacha/catalog.ts';
+import {
+  getCatBattleStats,
+  getNextRankXp,
+  getPowerRankFromXp,
+  xpForPowerRank,
+} from '../../src/gacha/progression.ts';
 import {
   buildRouletteSlices,
   canUpgradeOwnedCat,
@@ -29,6 +38,7 @@ import {
   selectFeaturedPullEntry,
   upgradeOwnedCat,
 } from '../../src/gacha/roller.ts';
+import { GAME_DISC_CATALOG } from '../../src/arcade/catalog.ts';
 import {
   FURNISHING_CATALOG,
   HOME_CATALOG,
@@ -99,14 +109,14 @@ describe('gacha, paw-progress unlocking, pity, and upgrades', () => {
     }
 
     expect(PAW_UNLOCK_TARGETS).toEqual({
-      common: 20,
-      rare: 60,
-      sr: 180,
-      ssr: 500,
+      common: 500,
+      rare: 1500,
+      sr: 4500,
+      ssr: 12000,
     });
   });
 
-  it('increments pawProgress only for unowned matching-element cats, unlocks at threshold, acknowledges, and persists across losses', () => {
+  it('increments pawProgress only for unowned matching-element cats, unlocks at threshold with catXp overflow, acknowledges, and persists across losses', () => {
     const store = new GameStore({ rng: createRng(505), skipStorage: true });
     const startSnap = store.getSnapshot();
 
@@ -116,8 +126,8 @@ describe('gacha, paw-progress unlocking, pity, and upgrades', () => {
     expect(startSnap.collection.cat_mint).toBeUndefined();
     expect(startSnap.pawProgress.cat_mint).toBe(0);
 
-    // Clear 3 'mint' paws at row 0 -> only mint-element unowned cats (cat_mint, cat_sage) should advance,
-    // and already-owned cat_tabby or non-mint cats (cat_berry, cat_sky, cat_plum) should remain 0.
+    // Clear 3 'mint' paws at row 0 -> 3 * BASE_PAW_POINTS (30) to unowned mint cats,
+    // while owned cat_tabby (sun) stays at 0 in pawProgress & 0 catXp.
     const setTopRowMintClear = () => {
       overwriteGridWithPattern(store.getSnapshot().board, [
         'mmpkpmkp',
@@ -137,14 +147,18 @@ describe('gacha, paw-progress unlocking, pity, and upgrades', () => {
     const afterMintSwap = store.getSnapshot();
     const mintCleared = afterMintSwap.level.collectedByKind.mint;
     expect(mintCleared).toBeGreaterThanOrEqual(3);
-    expect(afterMintSwap.pawProgress.cat_mint).toBe(mintCleared);
-    expect(afterMintSwap.pawProgress.cat_sage).toBe(mintCleared);
+    expect(afterMintSwap.pawProgress.cat_mint).toBe(mintCleared * BASE_PAW_POINTS);
+    expect(afterMintSwap.pawProgress.cat_sage).toBe(mintCleared * BASE_PAW_POINTS);
     expect(afterMintSwap.pawProgress.cat_tabby).toBe(0); // already owned -> stays 0
-    expect(afterMintSwap.pawProgress.cat_berry).toBe(afterMintSwap.level.collectedByKind.berry);
+    expect(afterMintSwap.pawProgress.cat_berry).toBe(
+      afterMintSwap.level.collectedByKind.berry * BASE_PAW_POINTS,
+    );
 
-    // Now drive mint clears until cat_mint reaches >= 20 (PAW_UNLOCK_TARGETS.common)
-    // and verify it unlocks, then keep losing the level to verify pawProgress persists across loss & retry.
-    while (!store.getSnapshot().collection.cat_mint && store.getSnapshot().level.movesLeft > 0) {
+    // Drive mint clears across retry until cat_mint reaches >= 500 (PAW_UNLOCK_TARGETS.common)
+    while (!store.getSnapshot().collection.cat_mint) {
+      if (store.getSnapshot().level.status !== 'playing') {
+        expect(store.retryLevel()).toBe(true);
+      }
       setTopRowMintClear();
       store.attemptSwap({ row: 0, col: 2 }, { row: 1, col: 2 });
     }
@@ -154,8 +168,8 @@ describe('gacha, paw-progress unlocking, pity, and upgrades', () => {
     expect(unlockedSnap.collection.cat_mint.unlockedVia).toBe('paws');
     expect(unlockedSnap.collection.cat_mint.level).toBe(1);
     expect(unlockedSnap.newlyUnlockedCatIds).toContain('cat_mint');
-    expect(unlockedSnap.pawProgress.cat_sage).toBeGreaterThanOrEqual(20);
-    expect(unlockedSnap.collection.cat_sage).toBeUndefined(); // rare requires 60
+    expect(unlockedSnap.pawProgress.cat_sage).toBeGreaterThanOrEqual(500);
+    expect(unlockedSnap.collection.cat_sage).toBeUndefined(); // rare requires 1500
 
     store.acknowledgeUnlocks();
     expect(store.getSnapshot().newlyUnlockedCatIds).toEqual([]);
@@ -169,9 +183,9 @@ describe('gacha, paw-progress unlocking, pity, and upgrades', () => {
     const lostSnap = store.getSnapshot();
     expect(lostSnap.level.status).toBe('lost');
     const sageProgressAtLoss = lostSnap.pawProgress.cat_sage;
-    expect(sageProgressAtLoss).toBeGreaterThanOrEqual(20);
+    expect(sageProgressAtLoss).toBeGreaterThanOrEqual(500);
 
-    // Retry level -> pawProgress and unlocked collection persist!
+    // Retry level -> pawProgress, catXp, and unlocked collection persist!
     expect(store.retryLevel()).toBe(true);
     const retrySnap = store.getSnapshot();
     expect(retrySnap.level.status).toBe('playing');
@@ -179,12 +193,86 @@ describe('gacha, paw-progress unlocking, pity, and upgrades', () => {
     expect(retrySnap.collection.cat_mint).toBeDefined();
   });
 
-  it('defines a 45-item unified mixed pool (27 cats + 18 unlockable homes/furnishings) with cats and non-cats in every rarity', () => {
+  it('routes tile.catId progress to that specific cat, overflows surplus into catXp on unlock, grants resonance XP to equipped cats, and scales battle stats up to PAW_XP_MAX_CAP', () => {
+    const store = new GameStore({ rng: createRng(808), skipStorage: true });
+
+    const setSpecificSunSwap = (catId: string) => {
+      overwriteGridWithPattern(store.getSnapshot().board, [
+        'sspkpmkp',
+        'kpsmkpmk',
+        'mkpmkpmk',
+        'pmkpmkpm',
+        'kpmkpmkp',
+        'mkpmkpmk',
+        'pmkpmkpm',
+        'kpmkpmkp',
+      ]);
+      const board = store.getSnapshot().board;
+      board[0][0]!.catId = catId;
+      board[0][1]!.catId = catId;
+      board[1][2]!.catId = catId;
+    };
+
+    // 1 swap = 3 * 10 = 30 paw points to cat_honey only, plus 3 * 10 resonance XP to equipped cat_tabby
+    setSpecificSunSwap('cat_honey');
+    expect(store.attemptSwap({ row: 0, col: 2 }, { row: 1, col: 2 }).valid).toBe(true);
+    let snap = store.getSnapshot();
+    expect(snap.pawProgress.cat_honey).toBe(30);
+    expect(snap.pawProgress.cat_calico).toBe(0);
+    expect(snap.catXp.cat_tabby).toBe(30);
+
+    // Drive cat_honey past 500 (17 swaps * 30 = 510 -> surplus 10 into catXp.cat_honey!)
+    while (!store.getSnapshot().collection.cat_honey) {
+      if (store.getSnapshot().level.status !== 'playing') {
+        store.retryLevel();
+      }
+      setSpecificSunSwap('cat_honey');
+      store.attemptSwap({ row: 0, col: 2 }, { row: 1, col: 2 });
+    }
+    snap = store.getSnapshot();
+    expect(snap.collection.cat_honey).toBeDefined();
+    expect(snap.pawProgress.cat_honey).toBe(500);
+    expect(snap.catXp.cat_honey).toBe(10);
+
+    // Subsequent clears of cat_honey tiles feed directly into catXp.cat_honey
+    if (snap.level.status !== 'playing') {
+      store.retryLevel();
+    }
+    setSpecificSunSwap('cat_honey');
+    store.attemptSwap({ row: 0, col: 2 }, { row: 1, col: 2 });
+    expect(store.getSnapshot().catXp.cat_honey).toBe(40);
+
+    // Verify progression curve & battle stats scaling
+    expect(xpForPowerRank(0)).toBe(0);
+    expect(xpForPowerRank(1)).toBe(250);
+    expect(xpForPowerRank(5)).toBe(3750);
+    expect(xpForPowerRank(10)).toBe(13750);
+    expect(getPowerRankFromXp(0)).toBe(0);
+    expect(getPowerRankFromXp(249)).toBe(0);
+    expect(getPowerRankFromXp(250)).toBe(1);
+    expect(getPowerRankFromXp(3750)).toBe(5);
+    expect(getNextRankXp(0)).toBe(250);
+    expect(getNextRankXp(250)).toBe(750);
+    expect(getNextRankXp(PAW_XP_MAX_CAP)).toBe(PAW_XP_MAX_CAP);
+
+    const tabbyDef = CAT_BY_ID.get('cat_tabby')!;
+    const tabbyOwned = store.getSnapshot().collection.cat_tabby;
+    const stats0 = getCatBattleStats(tabbyDef, tabbyOwned, 0, 10);
+    const statsHigh = getCatBattleStats(tabbyDef, tabbyOwned, 52500, 120);
+    expect(stats0.pawRank).toBe(0);
+    expect(statsHigh.pawRank).toBe(20);
+    expect(statsHigh.maxHp).toBeGreaterThan(stats0.maxHp);
+    expect(statsHigh.attack).toBeGreaterThan(stats0.attack);
+    expect(statsHigh.powerScore).toBeGreaterThan(stats0.powerScore);
+  });
+
+  it('defines a 52-item unified mixed pool (27 cats + 16 furnishings + 3 unlockable homes + 6 game discs) with cats and non-cats in every rarity', () => {
     expect(CAT_CATALOG).toHaveLength(27);
-    expect(FURNISHING_CATALOG).toHaveLength(15);
+    expect(FURNISHING_CATALOG).toHaveLength(16);
     expect(HOME_CATALOG).toHaveLength(4);
-    expect(UNIFIED_ROULETTE_POOL).toHaveLength(45);
-    expect(STANDARD_BANNER.pool).toHaveLength(45);
+    expect(GAME_DISC_CATALOG).toHaveLength(6);
+    expect(UNIFIED_ROULETTE_POOL).toHaveLength(52);
+    expect(STANDARD_BANNER.pool).toHaveLength(52);
     expect(UNIFIED_ITEM_BY_ID.has(STARTER_HOME_ID)).toBe(false);
 
     const rarities: Rarity[] = ['common', 'rare', 'sr', 'ssr'];
@@ -284,6 +372,9 @@ describe('gacha, paw-progress unlocking, pity, and upgrades', () => {
       {
         ownedHomeItems: allOwnedTier1Items,
         unlockedHomes: allUnlockedTier1Homes,
+        ownedDiscs: Object.fromEntries(
+          GAME_DISC_CATALOG.map((d) => [d.id, { id: d.id, tier: 1 }]),
+        ),
       },
     );
 
@@ -295,6 +386,7 @@ describe('gacha, paw-progress unlocking, pity, and upgrades', () => {
     const tierTracker: Record<string, number> = Object.fromEntries([
       ...FURNISHING_CATALOG.map((it) => [it.id, 1]),
       ...HOME_CATALOG.map((h) => [h.id, 1]),
+      ...GAME_DISC_CATALOG.map((d) => [d.id, 1]),
     ]);
 
     for (const entry of dupBatchTierUp.entries) {
@@ -340,6 +432,9 @@ describe('gacha, paw-progress unlocking, pity, and upgrades', () => {
       {
         ownedHomeItems: allOwnedTier3Items,
         unlockedHomes: allUnlockedTier3Homes,
+        ownedDiscs: Object.fromEntries(
+          GAME_DISC_CATALOG.map((d) => [d.id, { id: d.id, tier: 3 }]),
+        ),
       },
     );
     let sawMaxNonCatDup = false;

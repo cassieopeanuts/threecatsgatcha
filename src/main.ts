@@ -1,8 +1,14 @@
 import { SimulatedYandexAdsAdapter } from './ads/simulatedYandexAdapter.ts';
-import { UI_ART_URLS } from './assets/uiAssets.ts';
+import { GachaWheelScene3D } from './render3d/GachaWheelScene3D.ts';
+import {
+  musicManager,
+  type MusicSlotId,
+  type MusicStatus,
+} from './audio/musicManager.ts';
 import { sfx } from './audio/sfx.ts';
 import { GAME_CONFIG } from './config.ts';
 import { findValidMoves } from './core/board.ts';
+import { getLevelById } from './core/levels.ts';
 import { createRng } from './core/rng.ts';
 import type {
   ActiveSkillKind,
@@ -14,14 +20,18 @@ import type {
 import { CAT_BY_ID } from './gacha/catalog.ts';
 import { t, type TranslationKey } from './i18n/index.ts';
 import {
+  BattleScene3D,
   BoardScene3D,
   CatHomeScene3D,
   CollectionHero3D,
+  DiscCarousel3D,
   GachaScene3D,
   getSharedSecondaryStage,
+  gyroTilt,
   type CatHomeSceneMetrics,
   type CollectionHeroMetrics,
   type CompanionSkillCastOptions,
+  type DiscCarouselMetrics,
   type FlipStateSnapshot,
   type GachaSceneMetrics,
   type SecondaryStageMetrics,
@@ -31,9 +41,24 @@ import {
 import { GameStore } from './state/gameState.ts';
 import './styles.css';
 import { createAdOverlayPresenter } from './ui/AdOverlayModal.ts';
+import {
+  getActiveDiscCarousel,
+  openArcadeConsoleModal,
+  unmountArcadeConsoleModal,
+} from './ui/ArcadeConsoleModal.ts';
+import {
+  mountBattleView,
+  unmountBattleView,
+  type BattleViewHandle,
+} from './ui/BattleView.ts';
 import { renderCatDetailModal } from './ui/CatDetailModal.ts';
+import {
+  openLevelMapModal,
+  type LevelMapHandle,
+} from './ui/LevelMapModal.ts';
 import { CatHomeViewController } from './ui/CatHomeView.ts';
 import {
+  getFeaturedHeroState,
   type FeaturedHeroState,
   renderCollectionView,
 } from './ui/CollectionView.ts';
@@ -70,6 +95,13 @@ export interface GameDebugApi {
   areTexturesReady(): boolean;
   getBackSwatchRgbs(): Record<TileKind, [number, number, number]>;
   getRouletteState(): RouletteDebugState;
+  setSimulatedTilt(x: number | null, y: number | null): void;
+  getTileCatIds(): string[];
+  openMap(): void;
+  openBattle(biomeIndex: number): void;
+  setHomeZoom(zoom: number): void;
+  getMusicStatus(): MusicStatus;
+  getCarouselMetrics(): DiscCarouselMetrics | null;
 }
 
 declare global {
@@ -89,19 +121,24 @@ const parsedSeed =
   seedParam !== null && seedParam.trim() !== '' ? Number(seedParam) : NaN;
 const hasValidSeed = Number.isFinite(parsedSeed);
 const isFresh = urlParams.get('fresh') === '1';
+const unlockArcadeFlag = urlParams.get('unlockArcade') === '1';
+const unlockBiomesFlag = urlParams.get('unlockBiomes') === '1';
 let fastMode = urlParams.get('fast') === '1';
 
 const store = new GameStore({
   rng: hasValidSeed ? createRng(Math.trunc(parsedSeed)) : undefined,
   skipStorage: hasValidSeed || isFresh,
 });
+if (unlockArcadeFlag) {
+  store.unlockArcadeDemo();
+}
 
 // Build persistent DOM skeleton once so #board-canvas-host and #roulette-wheel-host are never destroyed.
 appRoot.innerHTML = `
   <div class="app-shell">
     <header id="top-header" class="top-header"></header>
     <main id="main-content" class="main-content">
-      <section id="tab-play" class="tab-panel tab-play" style="--play-attic-bg: url('${UI_ART_URLS.playAtticBg}')">
+      <section id="tab-play" class="tab-panel tab-play">
         <div id="play-hud" class="play-hud"></div>
         <div class="board-stage">
           <div id="attic-motes-layer" class="ambient-motes-layer" aria-hidden="true">
@@ -149,6 +186,9 @@ appRoot.innerHTML = `
       <div id="ad-modal-root"></div>
       <div id="cat-detail-root"></div>
       <div id="help-modal-root"></div>
+      <div id="arcade-modal-root"></div>
+      <div id="level-map-root"></div>
+      <div id="battle-modal-root"></div>
     </div>
     <div id="toast-root" class="toast-root" aria-live="polite"></div>
   </div>
@@ -173,7 +213,218 @@ const levelResultRootEl = appRoot.querySelector<HTMLElement>('#level-result-root
 const adModalRootEl = appRoot.querySelector<HTMLElement>('#ad-modal-root')!;
 const catDetailRootEl = appRoot.querySelector<HTMLElement>('#cat-detail-root')!;
 const helpModalRootEl = appRoot.querySelector<HTMLElement>('#help-modal-root')!;
+const arcadeModalRootEl = appRoot.querySelector<HTMLElement>('#arcade-modal-root')!;
+const levelMapRootEl = appRoot.querySelector<HTMLElement>('#level-map-root')!;
+const battleModalRootEl = appRoot.querySelector<HTMLElement>('#battle-modal-root')!;
 const toastRootEl = appRoot.querySelector<HTMLElement>('#toast-root')!;
+
+let activeMapHandle: LevelMapHandle | null = null;
+let activeBattleHandle: BattleViewHandle | null = null;
+let activeBattleBiome = 1;
+let suppressMapRestore = false;
+
+function playMusicSlotIfChanged(slot: MusicSlotId): void {
+  const status = musicManager.getStatus();
+  if (status.currentSlot === slot && status.isPlaying && !status.isPaused) {
+    return;
+  }
+  void musicManager.playSlot(slot);
+}
+
+function syncMusicForActiveContext(): void {
+  if (activeBattleHandle) {
+    const slot = `battle_${Math.max(1, Math.min(6, activeBattleBiome))}` as MusicSlotId;
+    playMusicSlotIfChanged(slot);
+    return;
+  }
+  if (activeMapHandle) {
+    playMusicSlotIfChanged('map');
+    return;
+  }
+  const snap = store.getSnapshot();
+  if (snap.activeTab === 'play') {
+    const lvl = getLevelById(snap.level.levelId);
+    const chapter = Math.max(1, Math.min(6, lvl.chapter ?? Math.ceil(lvl.id / 10)));
+    playMusicSlotIfChanged(`biome_${chapter}` as MusicSlotId);
+    return;
+  }
+  if (snap.activeTab === 'gacha') {
+    playMusicSlotIfChanged('gacha');
+    return;
+  }
+  playMusicSlotIfChanged('home');
+}
+
+function showArcadeConsole(): void {
+  sfx.playTap();
+  store.refreshArcadeWindow();
+  stopHomeOverlaySync();
+  openArcadeConsoleModal(
+    arcadeModalRootEl,
+    store.getSnapshot(),
+    {
+      onClose: () => {},
+      onBeforeStartRun: (discId) => store.startArcadeRun(discId),
+      onFinishGame: (discId, score, won) =>
+        store.recordArcadeGameResult(discId, score, { won }),
+      onGoToGacha: () => store.setActiveTab('gacha'),
+      onModalClosed: () => {
+        if (store.getSnapshot().activeTab === 'home') {
+          mountHome3DStage();
+        }
+        syncMusicForActiveContext();
+      },
+    },
+    { unlockedOverride: unlockArcadeFlag, stage: sharedStage },
+  );
+}
+
+function restoreStageAndMusicAfterModal(): void {
+  const snap = store.getSnapshot();
+  if (activeBattleHandle || activeMapHandle) return;
+  if (snap.activeTab === 'play') {
+    boardScene.setPaused(false);
+    boardScene.resize();
+    sharedStage.setPaused(true);
+  } else if (snap.activeTab === 'home') {
+    boardScene.setPaused(true);
+    catHomeScene3D.setCameraZoom(1.0);
+    mountHome3DStage();
+  } else if (snap.activeTab === 'gacha') {
+    boardScene.setPaused(true);
+    renderGachaSection(snap);
+  } else if (snap.activeTab === 'collection') {
+    boardScene.setPaused(true);
+    mountCollection3DStage(getFeaturedHeroState(snap));
+  }
+  syncMusicForActiveContext();
+}
+
+function openBossBattle(biomeIndex: number): void {
+  const clampedBiome = Math.max(1, Math.min(6, Math.trunc(biomeIndex)));
+  const snap = store.getSnapshot();
+  if (!unlockBiomesFlag && !store.canChallengeBiomeBoss(clampedBiome)) {
+    showToast(t(snap.locale, 'map.bossLocked', { level: clampedBiome * 10 }));
+    return;
+  }
+  if (activeMapHandle) {
+    suppressMapRestore = true;
+    activeMapHandle.close();
+    suppressMapRestore = false;
+    activeMapHandle = null;
+  }
+  if (activeBattleHandle) {
+    unmountBattleView(activeBattleHandle);
+    activeBattleHandle = null;
+  }
+  if (isPlayMenuOpen) {
+    isPlayMenuOpen = false;
+    renderPlayMenu(store.getSnapshot());
+  }
+
+  sfx.playTap();
+  stopHomeOverlaySync();
+  boardScene.setPaused(true);
+  activeBattleBiome = clampedBiome;
+
+  activeBattleHandle = mountBattleView({
+    container: battleModalRootEl,
+    biomeIndex: clampedBiome,
+    snapshot: snap,
+    stage: sharedStage,
+    battleScene: battleScene3D,
+    onTeamChange: (catIds) => {
+      store.setBattleTeam(catIds);
+    },
+    onVictory: (bIdx, rewards) => {
+      store.recordBiomeBossVictory(bIdx, rewards);
+    },
+    onClose: () => {
+      activeBattleHandle = null;
+      restoreStageAndMusicAfterModal();
+    },
+  });
+
+  syncMusicForActiveContext();
+}
+
+function showLevelMap(): void {
+  if (activeBattleHandle) {
+    unmountBattleView(activeBattleHandle);
+    activeBattleHandle = null;
+  }
+  if (activeMapHandle) {
+    suppressMapRestore = true;
+    activeMapHandle.close();
+    suppressMapRestore = false;
+    activeMapHandle = null;
+  }
+  if (isPlayMenuOpen) {
+    isPlayMenuOpen = false;
+    renderPlayMenu(store.getSnapshot());
+  }
+
+  sfx.playTap();
+  stopHomeOverlaySync();
+  boardScene.setPaused(true);
+
+  const snap = store.getSnapshot();
+  catHomeScene3D.syncState(snap);
+  catHomeScene3D.syncMapState({
+    highestUnlockedLevel: snap.highestUnlockedLevel,
+    levelStars: snap.levelStars,
+    biomeBossCleared: snap.biomeBossCleared,
+  });
+  catHomeScene3D.setCameraZoom(0.0);
+
+  activeMapHandle = openLevelMapModal(levelMapRootEl, snap, {
+    unlockBiomesOverride: unlockBiomesFlag,
+    onMountStage: (hostEl) => {
+      sharedStage.activate('map', hostEl);
+      startMapOverlaySync();
+    },
+    onUnmountStage: () => {
+      stopMapOverlaySync();
+      if (sharedStage.getActiveMode() === 'map') {
+        sharedStage.setPaused(true);
+      }
+    },
+    onFocusBiome: (biomeIdx) => {
+      catHomeScene3D.focusBiome(biomeIdx);
+    },
+    onEnterHome: () => {
+      activeMapHandle = null;
+      catHomeScene3D.setCameraZoom(1.0);
+      if (store.getSnapshot().activeTab === 'home') {
+        mountHome3DStage();
+        syncMusicForActiveContext();
+      } else {
+        store.setActiveTab('home');
+      }
+    },
+    onChallengeBoss: (biomeIdx) => {
+      activeMapHandle = null;
+      openBossBattle(biomeIdx);
+    },
+    onSelectLevel: (levelId) => {
+      if (!store.startLevel(levelId)) {
+        showToast(t(store.getSnapshot().locale, 'hud.levelLocked'));
+        return;
+      }
+      activeMapHandle = null;
+      store.setActiveTab('play');
+      restoreStageAndMusicAfterModal();
+    },
+    onClose: () => {
+      activeMapHandle = null;
+      if (!suppressMapRestore) {
+        restoreStageAndMusicAfterModal();
+      }
+    },
+  });
+
+  syncMusicForActiveContext();
+}
 
 const adAdapter = new SimulatedYandexAdsAdapter({
   fastMode,
@@ -248,7 +499,11 @@ function clearIdleHintTimer(): void {
 function showBoardHint(): void {
   const snap = store.getSnapshot();
   if (snap.activeTab !== 'play' || snap.level.status !== 'playing') return;
-  const moves = findValidMoves(snap.board, GAME_CONFIG.board.minMatch);
+  const moves = findValidMoves(
+    snap.board,
+    GAME_CONFIG.board.minMatch,
+    snap.level.hazards,
+  );
   if (moves.length > 0) {
     boardScene.setHintPair(moves[0]);
   }
@@ -302,6 +557,7 @@ const boardScene = new BoardScene3D({
     scheduleIdleHint();
   },
 });
+(boardScene as { setFastMode?: (v: boolean) => void }).setFastMode?.(fastMode);
 
 const catHomeController = new CatHomeViewController();
 let openLoreCatId: string | null = null;
@@ -372,6 +628,9 @@ function renderPlayMenu(state: GameSnapshot): void {
         isPlayMenuOpen = false;
         store.setActiveTab('gacha');
       },
+      onOpenMap: () => showLevelMap(),
+      onChallengeBoss: (biomeIndex) => openBossBattle(biomeIndex),
+      unlockBiomesOverride: unlockBiomesFlag,
     },
   );
 }
@@ -430,12 +689,125 @@ function buildHomeBonusToast(state: GameSnapshot): string {
 const sharedStage = getSharedSecondaryStage();
 const catHomeScene3D = new CatHomeScene3D();
 const gachaScene3D = new GachaScene3D();
+const gachaWheelScene3D = new GachaWheelScene3D();
 const collectionHero3D = new CollectionHero3D();
+const battleScene3D = new BattleScene3D();
+const mapStageController = catHomeScene3D.createMapStageController();
+const defaultCarousel3D = new DiscCarousel3D();
 gachaScene3D.setFastMode(fastMode);
 
 sharedStage.registerController('home', catHomeScene3D);
 sharedStage.registerController('gacha', gachaScene3D);
+sharedStage.registerController('gacha_wheel', gachaWheelScene3D);
 sharedStage.registerController('collection', collectionHero3D);
+sharedStage.registerController('battle', battleScene3D);
+sharedStage.registerController('map', mapStageController);
+sharedStage.registerController('arcade_carousel', defaultCarousel3D);
+
+let mapOverlayRafId: number | null = null;
+function stopMapOverlaySync(): void {
+  if (mapOverlayRafId !== null) {
+    window.cancelAnimationFrame(mapOverlayRafId);
+    mapOverlayRafId = null;
+  }
+}
+
+function updateMapBlurOverlay(): void {
+  const blurEl = levelMapRootEl.querySelector<HTMLElement>(
+    '[data-testid="map-edge-blur-overlay"]',
+  );
+  if (!blurEl) return;
+  const metrics = catHomeScene3D.getMetrics();
+  const activeBlur = metrics.cameraZoom >= 0.92 ? 0 : Math.max(0, Math.min(1, metrics.blurStrength));
+  blurEl.style.setProperty('--edge-blur-strength', activeBlur.toFixed(3));
+  blurEl.style.opacity = activeBlur <= 0.005 ? '0' : '1';
+}
+
+function startMapOverlaySync(): void {
+  updateMapBlurOverlay();
+  if (mapOverlayRafId !== null) return;
+  const tick = () => {
+    if (!activeMapHandle) {
+      mapOverlayRafId = null;
+      return;
+    }
+    updateMapBlurOverlay();
+    mapOverlayRafId = window.requestAnimationFrame(tick);
+  };
+  mapOverlayRafId = window.requestAnimationFrame(tick);
+}
+
+catHomeScene3D.setCallbacks({
+  onZoomChange: (zoom) => {
+    const metrics = catHomeScene3D.getMetrics();
+    if (store.getSnapshot().activeTab === 'home') {
+      catHomeController.setZoomState(tabHomeEl, zoom, metrics.blurStrength);
+    }
+    if (activeMapHandle) {
+      updateMapBlurOverlay();
+      if (zoom >= 0.85) {
+        suppressMapRestore = true;
+        activeMapHandle.close();
+        suppressMapRestore = false;
+        activeMapHandle = null;
+        catHomeScene3D.setCameraZoom(1.0);
+        if (store.getSnapshot().activeTab === 'home') {
+          mountHome3DStage();
+          syncMusicForActiveContext();
+        } else {
+          store.setActiveTab('home');
+        }
+      }
+    }
+  },
+  onRequestEnterHome: () => {
+    if (activeMapHandle) {
+      suppressMapRestore = true;
+      activeMapHandle.close();
+      suppressMapRestore = false;
+      activeMapHandle = null;
+    }
+    catHomeScene3D.setCameraZoom(1.0);
+    if (store.getSnapshot().activeTab === 'home') {
+      mountHome3DStage();
+      syncMusicForActiveContext();
+    } else {
+      store.setActiveTab('home');
+    }
+  },
+  onSelectLevel: (levelId) => {
+    if (!store.startLevel(levelId)) {
+      showToast(t(store.getSnapshot().locale, 'hud.levelLocked'));
+      return;
+    }
+    if (activeMapHandle) {
+      suppressMapRestore = true;
+      activeMapHandle.close();
+      suppressMapRestore = false;
+      activeMapHandle = null;
+    }
+    store.setActiveTab('play');
+    restoreStageAndMusicAfterModal();
+  },
+  onSelectBoss: (biomeIndex) => {
+    const clampedBiome = Math.max(1, Math.min(6, Math.round(biomeIndex)));
+    if (!unlockBiomesFlag && !store.canChallengeBiomeBoss(clampedBiome)) {
+      showToast(
+        t(store.getSnapshot().locale, 'map.bossLocked', {
+          level: clampedBiome * 10,
+        }),
+      );
+      return;
+    }
+    if (activeMapHandle) {
+      suppressMapRestore = true;
+      activeMapHandle.close();
+      suppressMapRestore = false;
+      activeMapHandle = null;
+    }
+    openBossBattle(clampedBiome);
+  },
+});
 
 let homeOverlayRafId: number | null = null;
 function stopHomeOverlaySync(): void {
@@ -454,8 +826,10 @@ function syncHomeProjectedOverlaysOnce(): void {
   const w = Math.floor(rect.width || stageEl.clientWidth || 0);
   const h = Math.floor(rect.height || stageEl.clientHeight || 0);
   const snap = store.getSnapshot();
+  const metrics = catHomeScene3D.getMetrics();
   const overlays = catHomeScene3D.getProjectedOverlays(w, h, snap.placedItems);
   catHomeController.applyProjectedOverlays(tabHomeEl, overlays);
+  catHomeController.setZoomState(tabHomeEl, metrics.cameraZoom, metrics.blurStrength);
 }
 
 function startHomeOverlaySync(): void {
@@ -625,9 +999,11 @@ function renderGachaSection(state: GameSnapshot): void {
           }
           isMachineAnimating = false;
           gachaScene3D.resetReveal();
-          sharedStage.setPaused(true);
         }
         renderGachaSection(store.getSnapshot());
+        const scroller =
+          tabGachaEl.querySelector<HTMLElement>('.tab-scroll-inner') ?? tabGachaEl;
+        scroller.scrollTop = 0;
       },
       onGoToHome: () => {
         store.setActiveTab('home');
@@ -645,8 +1021,13 @@ function renderGachaSection(state: GameSnapshot): void {
       gachaScene3D.setFastMode(fastMode);
       sharedStage.activate('gacha', gachaSlotEl);
     }
-  } else if (state.activeTab === 'gacha') {
-    sharedStage.setPaused(true);
+  } else if (state.activeTab === 'gacha' && gachaDisplayMode === 'wheel') {
+    const wheelSlotEl = rouletteWheel.get3DSlotElement();
+    if (wheelSlotEl) {
+      gachaWheelScene3D.bindSourceCanvas(rouletteWheel.getCanvas());
+      gachaWheelScene3D.setSpinning(rouletteWheel.isSpinning());
+      sharedStage.activate('gacha_wheel', wheelSlotEl);
+    }
   }
 }
 
@@ -655,10 +1036,13 @@ const rouletteWheel = new RouletteWheel(rouletteWheelHostEl, {
   fastMode,
   onSliceTick: () => {
     sfx.playRouletteTick();
+    gachaWheelScene3D.triggerTick();
   },
   onSpinSettled: (spin) => {
     const landedRarity = spin.slices[spin.targetIndex]?.rarity ?? 'common';
     sfx.playReveal(landedRarity);
+    gachaWheelScene3D.setSpinning(false);
+    gachaWheelScene3D.markTextureDirty();
     renderGachaSection(store.getSnapshot());
   },
 });
@@ -766,19 +1150,27 @@ function render(state: GameSnapshot): void {
   } else if (state.lastWheelSpin.spinId !== lastWheelSpinId) {
     lastWheelSpinId = state.lastWheelSpin.spinId;
     if (gachaDisplayMode === 'wheel') {
+      gachaWheelScene3D.bindSourceCanvas(rouletteWheel.getCanvas());
+      gachaWheelScene3D.setSpinning(true);
       rouletteWheel.spinTo(state.lastWheelSpin);
       if (state.activeTab !== 'gacha') {
         rouletteWheel.settleImmediate();
+        gachaWheelScene3D.setSpinning(false);
       }
     }
   }
 
-  // Auto-close Play Menu Drawer whenever leaving the Play tab
+  // Auto-close Play Menu Drawer & Arcade when leaving tabs
   if (state.activeTab !== 'play' && isPlayMenuOpen) {
     isPlayMenuOpen = false;
   }
+  if (state.activeTab !== 'home' && arcadeModalRootEl.innerHTML !== '') {
+    unmountArcadeConsoleModal(arcadeModalRootEl);
+  }
 
   // Toggle tab visibility without destroying WebGL canvas or RouletteWheel
+  const switchedTab =
+    lastActiveTab !== null && state.activeTab !== lastActiveTab;
   const returningToPlay =
     state.activeTab === 'play' &&
     lastActiveTab !== null &&
@@ -794,18 +1186,21 @@ function render(state: GameSnapshot): void {
   );
 
   // Manage 2-context WebGL lifecycle: pause inactive contexts cleanly
-  boardScene.setPaused(state.activeTab !== 'play');
+  const modalBlockingBoard = activeMapHandle !== null || activeBattleHandle !== null;
+  boardScene.setPaused(state.activeTab !== 'play' || modalBlockingBoard);
   if (state.activeTab !== 'home') {
     stopHomeOverlaySync();
   }
-  if (state.activeTab === 'play') {
+  if (state.activeTab === 'play' && !modalBlockingBoard && arcadeModalRootEl.innerHTML === '') {
     sharedStage.setPaused(true);
   }
 
-  if (returningToPlay) {
+  if (returningToPlay && !modalBlockingBoard) {
     boardScene.resize();
     window.requestAnimationFrame(() => boardScene.resize());
   }
+
+  syncMusicForActiveContext();
 
   // Track cat power readiness transitions and chime softly on unready -> ready
   const nextReadyByCatId: Record<string, boolean> = {};
@@ -852,7 +1247,8 @@ function render(state: GameSnapshot): void {
         ? state.lastSwapResult.steps
         : undefined;
 
-    boardScene.syncGrid(state.board, steps);
+    boardScene.syncGrid(state.board, steps, state.level.hazards);
+    boardScene.syncHazards(state.level.hazards);
     if (steps && steps.length > 0) {
       const totalCleared = steps.reduce((acc, s) => acc + s.clearedCount, 0);
       sfx.playMatch(steps.length, totalCleared);
@@ -921,6 +1317,7 @@ function render(state: GameSnapshot): void {
       isPlayMenuOpen = true;
       renderPlayMenu(store.getSnapshot());
     },
+    onOpenLevelMap: () => showLevelMap(),
   });
 
   renderAbilityDock(abilityDockEl, state, {
@@ -987,14 +1384,21 @@ function render(state: GameSnapshot): void {
   });
 
   if (state.activeTab === 'gacha') {
-    const prevScroll = tabGachaEl.scrollTop;
+    const gachaScrollEl =
+      tabGachaEl.querySelector<HTMLElement>('.tab-scroll-inner') ?? tabGachaEl;
+    const prevScroll = switchedTab ? 0 : gachaScrollEl.scrollTop;
     renderGachaSection(state);
-    tabGachaEl.scrollTop = prevScroll;
+    (
+      tabGachaEl.querySelector<HTMLElement>('.tab-scroll-inner') ?? tabGachaEl
+    ).scrollTop = prevScroll;
   }
 
   if (state.activeTab === 'home') {
-    const prevScroll = tabHomeEl.scrollTop;
+    const homeScrollEl =
+      tabHomeEl.querySelector<HTMLElement>('.tab-scroll-inner') ?? tabHomeEl;
+    const prevScroll = switchedTab ? 0 : homeScrollEl.scrollTop;
     catHomeScene3D.syncState(state);
+    const homeMetrics = catHomeScene3D.getMetrics();
     catHomeController.render(tabHomeEl, state, {
       onEquipHome: (homeId) => {
         if (store.equipHome(homeId)) sfx.playPlaceItem();
@@ -1025,13 +1429,27 @@ function render(state: GameSnapshot): void {
         showToast(t(store.getSnapshot().locale, key));
       },
       onGoToGacha: () => store.setActiveTab('gacha'),
+      onOpenArcade: () => showArcadeConsole(),
+      onOpenMap: () => showLevelMap(),
+      onSetZoom: (zoom) => {
+        catHomeScene3D.setCameraZoom(zoom);
+        const m = catHomeScene3D.getMetrics();
+        catHomeController.setZoomState(tabHomeEl, m.cameraZoom, m.blurStrength);
+      },
+      initialZoom: homeMetrics.cameraZoom,
+      initialBlurStrength: homeMetrics.blurStrength,
       onViewRendered: () => mountHome3DStage(),
     });
-    tabHomeEl.scrollTop = prevScroll;
+    (
+      tabHomeEl.querySelector<HTMLElement>('.tab-scroll-inner') ?? tabHomeEl
+    ).scrollTop = prevScroll;
   }
 
   if (state.activeTab === 'collection') {
-    const prevScroll = tabCollectionEl.scrollTop;
+    const collectionScrollEl =
+      tabCollectionEl.querySelector<HTMLElement>('.tab-scroll-inner') ??
+      tabCollectionEl;
+    const prevScroll = switchedTab ? 0 : collectionScrollEl.scrollTop;
     renderCollectionView(tabCollectionEl, state, {
       onEquipToggle: (catId, currentlyEquipped) => {
         if (currentlyEquipped) {
@@ -1050,7 +1468,10 @@ function render(state: GameSnapshot): void {
       },
       onViewRendered: (hero) => mountCollection3DStage(hero),
     });
-    tabCollectionEl.scrollTop = prevScroll;
+    (
+      tabCollectionEl.querySelector<HTMLElement>('.tab-scroll-inner') ??
+      tabCollectionEl
+    ).scrollTop = prevScroll;
   }
 
   renderBottomNav(state);
@@ -1075,6 +1496,11 @@ function render(state: GameSnapshot): void {
         onWatchAdForMoves: () => {
           void handleWatchAdForExtraMoves();
         },
+        onChallengeBoss: (biomeIndex) => {
+          store.acknowledgeUnlocks();
+          openBossBattle(biomeIndex);
+        },
+        unlockBiomesOverride: unlockBiomesFlag,
       },
       coinsEarnedThisWin,
     );
@@ -1087,12 +1513,17 @@ function render(state: GameSnapshot): void {
 }
 
 store.subscribe(render);
+gyroTilt.start();
 
 window.__GAME_DEBUG__ = {
   getSnapshot: () => store.getSnapshot(),
   getFirstValidMove: () => {
     const snap = store.getSnapshot();
-    const moves = findValidMoves(snap.board, GAME_CONFIG.board.minMatch);
+    const moves = findValidMoves(
+      snap.board,
+      GAME_CONFIG.board.minMatch,
+      snap.level.hazards,
+    );
     return moves[0] ?? null;
   },
   getTileScreenRect: (row: number, col: number) =>
@@ -1104,6 +1535,7 @@ window.__GAME_DEBUG__ = {
     adAdapter.setFastMode(enabled);
     rouletteWheel.setFastMode(enabled);
     gachaScene3D.setFastMode(enabled);
+    (boardScene as { setFastMode?: (v: boolean) => void }).setFastMode?.(enabled);
   },
   getWebGLMetrics: () => boardScene.getWebGLMetrics(),
   getSecondaryStageMetrics: () => sharedStage.getMetrics(),
@@ -1113,6 +1545,22 @@ window.__GAME_DEBUG__ = {
   areTexturesReady: () => boardScene.areTexturesReady(),
   getBackSwatchRgbs: () => boardScene.getBackSwatchRgbs(),
   getRouletteState: () => rouletteWheel.getState(),
+  setSimulatedTilt: (x: number | null, y: number | null) => gyroTilt.setSimulatedTilt(x, y),
+  getTileCatIds: () => boardScene.getTileCatIds(),
+  openMap: () => showLevelMap(),
+  openBattle: (biomeIndex: number) => openBossBattle(biomeIndex),
+  setHomeZoom: (zoom: number) => {
+    catHomeScene3D.setCameraZoom(zoom);
+    const m = catHomeScene3D.getMetrics();
+    if (store.getSnapshot().activeTab === 'home') {
+      catHomeController.setZoomState(tabHomeEl, m.cameraZoom, m.blurStrength);
+    }
+    if (activeMapHandle) {
+      updateMapBlurOverlay();
+    }
+  },
+  getMusicStatus: () => musicManager.getStatus(),
+  getCarouselMetrics: () => getActiveDiscCarousel()?.getMetrics() ?? null,
 };
 
 export type { TileKind };

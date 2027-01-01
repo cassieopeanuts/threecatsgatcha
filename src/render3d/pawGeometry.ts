@@ -1,12 +1,38 @@
 import * as THREE from 'three';
+import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { PAW_CONTOUR_HALF_EXTENT, PAW_CONTOURS } from '../assets/catAssets.ts';
 import type { TileKind } from '../core/types.ts';
+
+export interface PawSpecialGeometries {
+  lineBar: THREE.BufferGeometry;
+  lineArrow: THREE.BufferGeometry;
+  bombOrb: THREE.BufferGeometry;
+  bombFuse: THREE.BufferGeometry;
+  bombSpark: THREE.BufferGeometry;
+  prismRing: THREE.BufferGeometry;
+  prismCrystal: THREE.BufferGeometry;
+}
+
+export interface PawHazardGeometries {
+  blockedCap: THREE.BufferGeometry;
+  crateBox: THREE.BufferGeometry;
+  crateSlat: THREE.BufferGeometry;
+  crateCrack: THREE.BufferGeometry;
+  iceShell: THREE.BufferGeometry;
+  iceShard: THREE.BufferGeometry;
+  yarnStrand: THREE.BufferGeometry;
+  yarnKnot: THREE.BufferGeometry;
+  crustPad: THREE.BufferGeometry;
+  honeyPad: THREE.BufferGeometry;
+}
 
 export interface PawGeometries {
   paws: Record<TileKind, THREE.BufferGeometry>;
   sparkles: THREE.BufferGeometry;
   hitProxy: THREE.BufferGeometry;
   shadowDisc: THREE.PlaneGeometry;
+  specials: PawSpecialGeometries;
+  hazards: PawHazardGeometries;
 }
 
 const TILE_KINDS: readonly TileKind[] = ['sun', 'mint', 'berry', 'sky', 'plum'];
@@ -215,6 +241,57 @@ function buildSparkleBurstGeometry(): THREE.BufferGeometry {
   return star;
 }
 
+function buildSpecialGeometries(): PawSpecialGeometries {
+  const lineBar = new RoundedBoxGeometry(0.84, 0.13, 0.075, 2, 0.036);
+  const lineArrow = new THREE.ConeGeometry(0.09, 0.15, 4);
+  lineArrow.rotateZ(-Math.PI / 2); // Points +X by default
+  const bombOrb = new THREE.SphereGeometry(0.145, 14, 12);
+  const bombFuse = new THREE.CylinderGeometry(0.022, 0.026, 0.18, 8);
+  const bombSpark = new THREE.OctahedronGeometry(0.072, 0);
+  const prismRing = new THREE.TorusGeometry(0.39, 0.034, 10, 28);
+  const prismCrystal = new THREE.OctahedronGeometry(0.078, 0);
+
+  return {
+    lineBar,
+    lineArrow,
+    bombOrb,
+    bombFuse,
+    bombSpark,
+    prismRing,
+    prismCrystal,
+  };
+}
+
+function buildHazardGeometries(): PawHazardGeometries {
+  const blockedCap = new RoundedBoxGeometry(0.92, 0.92, 0.06, 2, 0.14);
+  const crateBox = new RoundedBoxGeometry(0.82, 0.82, 0.28, 2, 0.08);
+  const crateSlat = new THREE.BoxGeometry(0.88, 0.095, 0.30);
+  const crateCrack = new THREE.BoxGeometry(0.56, 0.052, 0.315);
+  const iceShell = new RoundedBoxGeometry(0.88, 0.88, 0.32, 2, 0.13);
+  const iceShard = new THREE.OctahedronGeometry(0.11, 0);
+  const yarnStrand = new THREE.TorusGeometry(0.41, 0.044, 8, 24);
+  const yarnKnot = new THREE.SphereGeometry(0.095, 10, 8);
+
+  const crustPad = new THREE.CylinderGeometry(0.44, 0.46, 0.065, 18);
+  crustPad.rotateX(Math.PI / 2);
+
+  const honeyPad = new THREE.CylinderGeometry(0.43, 0.47, 0.055, 18);
+  honeyPad.rotateX(Math.PI / 2);
+
+  return {
+    blockedCap,
+    crateBox,
+    crateSlat,
+    crateCrack,
+    iceShell,
+    iceShard,
+    yarnStrand,
+    yarnKnot,
+    crustPad,
+    honeyPad,
+  };
+}
+
 export function createPawGeometries(): PawGeometries {
   const paws = {} as Record<TileKind, THREE.BufferGeometry>;
   for (const kind of TILE_KINDS) {
@@ -224,12 +301,16 @@ export function createPawGeometries(): PawGeometries {
   const sparkles = buildSparkleBurstGeometry();
   const hitProxy = new THREE.BoxGeometry(0.92, 0.92, 0.36);
   const shadowDisc = new THREE.PlaneGeometry(0.92, 0.92);
+  const specials = buildSpecialGeometries();
+  const hazards = buildHazardGeometries();
 
   return {
     paws,
     sparkles,
     hitProxy,
     shadowDisc,
+    specials,
+    hazards,
   };
 }
 
@@ -240,4 +321,11 @@ export function disposePawGeometries(geometries: PawGeometries): void {
   geometries.sparkles.dispose();
   geometries.hitProxy.dispose();
   geometries.shadowDisc.dispose();
+
+  for (const geo of Object.values(geometries.specials)) {
+    geo.dispose();
+  }
+  for (const geo of Object.values(geometries.hazards)) {
+    geo.dispose();
+  }
 }

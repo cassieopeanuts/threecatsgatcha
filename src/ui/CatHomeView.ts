@@ -35,6 +35,11 @@ export interface CatHomeViewActions {
   onSetResidentCats: (catIds: string[]) => void;
   onPetCat: (catId: string) => void;
   onGoToGacha: () => void;
+  onOpenArcade?: () => void;
+  onOpenMap?: () => void;
+  onSetZoom?: (zoom: number) => void;
+  initialZoom?: number;
+  initialBlurStrength?: number;
   onViewRendered?: () => void;
 }
 
@@ -124,6 +129,8 @@ export class CatHomeViewController {
   private activeFilter: TrayFilter = 'all';
   private isSlotModalOpen = false;
   private hasUserTappedSlot = false;
+  private currentZoom = 1.0;
+  private currentBlurStrength = 0.0;
 
   public render(
     container: HTMLElement,
@@ -200,7 +207,7 @@ export class CatHomeViewController {
             title="${escapeHtml(t(locale, itemDef.nameKey))}"
           >
             <span class="home-slot-occupied-ring" aria-hidden="true"></span>
-            <span class="home-slot-tier-chip">T${ownedItem.tier}</span>
+            ${isSelected ? `<span class="home-slot-tier-chip">T${ownedItem.tier}</span>` : ''}
           </button>
         `;
       }
@@ -491,12 +498,50 @@ export class CatHomeViewController {
         <section class="home-stage-card cozy-wood-frame">
           <div class="home-stage-frame" data-testid="cat-home-stage">
             <div class="home-3d-canvas-slot" data-testid="home-3d-canvas-slot"></div>
-            <div class="home-stage-slots">
+            <div class="home-edge-blur-overlay" data-testid="home-edge-blur-overlay" aria-hidden="true"></div>
+            <div class="home-stage-slots" data-testid="home-stage-slots">
               ${roomSlotsHtml}
             </div>
-            <div class="home-stage-cats">
+            <div class="home-stage-cats" data-testid="home-stage-cats">
               ${roomCatsHtml}
             </div>
+            <div class="home-zoom-controls" data-testid="home-zoom-controls">
+              <button
+                type="button"
+                class="home-zoom-btn"
+                data-testid="home-zoom-out-btn"
+                title="${escapeHtml(t(locale, 'home.zoomToMap'))}"
+              >−</button>
+              <input
+                type="range"
+                class="home-zoom-slider"
+                data-testid="home-zoom-slider"
+                min="0"
+                max="100"
+                value="${Math.round((actions.initialZoom ?? this.currentZoom) * 100)}"
+                aria-label="${escapeHtml(t(locale, 'home.zoomLabel'))}"
+              />
+              <button
+                type="button"
+                class="home-zoom-btn"
+                data-testid="home-zoom-in-btn"
+                title="${escapeHtml(t(locale, 'home.zoomToRoom'))}"
+              >+</button>
+              <button
+                type="button"
+                class="home-return-map-btn"
+                data-testid="home-return-map-btn"
+              >${escapeHtml(t(locale, 'home.returnToMap'))}</button>
+            </div>
+            <button
+              type="button"
+              class="home-arcade-fab ${state.ownedHomeItems['toy_ps1_console'] ? 'is-unlocked' : 'is-locked'}"
+              data-testid="home-open-arcade-btn"
+              title="${escapeHtml(t(locale, 'home.arcadeBtn'))}"
+            >
+              <img class="home-arcade-fab-img" src="${HOME_ITEM_URLS.toy_ps1_console ?? ''}" alt="" width="24" height="24" />
+              <span>${escapeHtml(t(locale, 'home.arcadeBtn'))}</span>
+            </button>
           </div>
           <div class="home-slot-toolbar">
             <div class="home-slot-toolbar-info">
@@ -599,6 +644,12 @@ export class CatHomeViewController {
       ?.addEventListener('click', () => {
         this.isSlotModalOpen = true;
         this.render(container, state, actions);
+      });
+
+    container
+      .querySelector<HTMLButtonElement>('[data-testid="home-open-arcade-btn"]')
+      ?.addEventListener('click', () => {
+        actions.onOpenArcade?.();
       });
 
     const modalEl = container.querySelector<HTMLElement>('[data-testid="home-slot-modal"]');
@@ -736,7 +787,103 @@ export class CatHomeViewController {
       .querySelector<HTMLButtonElement>('[data-testid="home-goto-gacha-btn"]')
       ?.addEventListener('click', actions.onGoToGacha);
 
+    container
+      .querySelector<HTMLButtonElement>('[data-testid="home-zoom-out-btn"]')
+      ?.addEventListener('click', () => {
+        const next = Math.max(0, Number((this.currentZoom - 0.35).toFixed(2)));
+        actions.onSetZoom?.(next);
+      });
+
+    container
+      .querySelector<HTMLButtonElement>('[data-testid="home-zoom-in-btn"]')
+      ?.addEventListener('click', () => {
+        const next = Math.min(1, Number((this.currentZoom + 0.35).toFixed(2)));
+        actions.onSetZoom?.(next);
+      });
+
+    const zoomSlider = container.querySelector<HTMLInputElement>(
+      '[data-testid="home-zoom-slider"]',
+    );
+    zoomSlider?.addEventListener('input', () => {
+      const val = Number(zoomSlider.value);
+      if (Number.isFinite(val)) {
+        actions.onSetZoom?.(Math.max(0, Math.min(1, val / 100)));
+      }
+    });
+
+    container
+      .querySelector<HTMLButtonElement>('[data-testid="home-return-map-btn"]')
+      ?.addEventListener('click', () => {
+        actions.onOpenMap?.();
+      });
+
+    this.setZoomState(
+      container,
+      actions.initialZoom ?? this.currentZoom,
+      actions.initialBlurStrength ?? this.currentBlurStrength,
+    );
+
     actions.onViewRendered?.();
+  }
+
+  public setZoomState(
+    container: HTMLElement,
+    cameraZoom: number,
+    blurStrength: number,
+  ): void {
+    this.currentZoom = cameraZoom;
+    this.currentBlurStrength = blurStrength;
+
+    const overlaysVisible = cameraZoom >= 0.7;
+    const slotsLayer = container.querySelector<HTMLElement>(
+      '[data-testid="home-stage-slots"]',
+    );
+    const catsLayer = container.querySelector<HTMLElement>(
+      '[data-testid="home-stage-cats"]',
+    );
+    for (const layer of [slotsLayer, catsLayer]) {
+      if (!layer) continue;
+      layer.classList.toggle('is-zoom-hidden', !overlaysVisible);
+      layer.querySelectorAll<HTMLElement>('button').forEach((btn) => {
+        btn.style.pointerEvents = overlaysVisible ? 'auto' : 'none';
+        btn.style.visibility = overlaysVisible ? 'visible' : 'hidden';
+        btn.style.opacity = overlaysVisible ? '1' : '0';
+      });
+    }
+
+    const blurEl = container.querySelector<HTMLElement>(
+      '[data-testid="home-edge-blur-overlay"]',
+    );
+    if (blurEl) {
+      const activeBlur = cameraZoom >= 0.92 ? 0 : Math.max(0, Math.min(1, blurStrength));
+      blurEl.style.setProperty('--edge-blur-strength', activeBlur.toFixed(3));
+      blurEl.style.opacity = activeBlur <= 0.005 ? '0' : '1';
+    }
+
+    const slider = container.querySelector<HTMLInputElement>(
+      '[data-testid="home-zoom-slider"]',
+    );
+    if (slider) {
+      const targetVal = String(Math.round(cameraZoom * 100));
+      if (slider.value !== targetVal) slider.value = targetVal;
+    }
+
+    const returnMapBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="home-return-map-btn"]',
+    );
+    if (returnMapBtn) {
+      returnMapBtn.classList.toggle('is-visible', cameraZoom < 0.7);
+    }
+
+    const arcadeFab = container.querySelector<HTMLButtonElement>(
+      '[data-testid="home-open-arcade-btn"]',
+    );
+    if (arcadeFab) {
+      arcadeFab.classList.toggle('is-zoom-hidden', !overlaysVisible);
+      arcadeFab.style.pointerEvents = overlaysVisible ? 'auto' : 'none';
+      arcadeFab.style.visibility = overlaysVisible ? 'visible' : 'hidden';
+      arcadeFab.style.opacity = overlaysVisible ? '1' : '0';
+    }
   }
 
   public applyProjectedOverlays(

@@ -296,6 +296,21 @@ export const FURNISHING_CATALOG: readonly FurnishingDefinition[] = [
       gachaDiscountPct: 8,
     },
   },
+  {
+    id: 'toy_ps1_console',
+    kind: 'toy',
+    rarity: 'sr',
+    nameKey: 'item.toy_ps1_console.name',
+    descKey: 'item.toy_ps1_console.desc',
+    comfortValue: 28,
+    bonuses: {
+      extraMoves: 1,
+      scoreMultiplierPct: 12,
+      coinBonusPct: 15,
+      startingCharge: 1,
+      gachaDiscountPct: 6,
+    },
+  },
 ];
 
 export const HOME_BY_ID = new Map<string, HomeDefinition>(

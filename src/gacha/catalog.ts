@@ -1,3 +1,4 @@
+import { GAME_DISC_CATALOG } from '../arcade/catalog.ts';
 import type {
   BannerDefinition,
   CatDefinition,
@@ -11,11 +12,14 @@ import {
 } from '../home/catalog.ts';
 
 export const PAW_UNLOCK_TARGETS: Record<Rarity, number> = {
-  common: 20,
-  rare: 60,
-  sr: 180,
-  ssr: 500,
+  common: 500,
+  rare: 1500,
+  sr: 4500,
+  ssr: 12000,
 };
+
+export const BASE_PAW_POINTS = 10;
+export const PAW_XP_MAX_CAP = 250_000;
 
 export const CAT_CATALOG: readonly CatDefinition[] = [
   {
@@ -832,6 +836,18 @@ export const UNIFIED_ROULETTE_POOL: readonly UnifiedCatalogItem[] = [
       id: home.id,
       rarity: home.rarity,
       home,
+    }),
+  ),
+  ...GAME_DISC_CATALOG.map(
+    (disc): UnifiedCatalogItem => ({
+      kind: 'disc',
+      id: disc.id,
+      rarity: disc.rarity,
+      discTitleRu: disc.titleRu,
+      discTitleEn: disc.titleEn,
+      discDescRu: disc.descRu,
+      discDescEn: disc.descEn,
+      accentHex: disc.accentHex,
     }),
   ),
 ];

@@ -15,6 +15,7 @@ import {
   createCozyPlushMaterial,
   createCozyWoodMaterial,
 } from './cozyMaterials.ts';
+import { gyroTilt } from './gyroTilt.ts';
 import type {
   SecondaryStageController,
   SharedSecondaryStage3D,
@@ -74,11 +75,11 @@ const RARITY_GLOW_HEX: Record<Rarity, string> = {
 };
 
 const BACKDROP_TINT_HEX: Record<TileKind, string> = {
-  sun: '#f7e6ce',
-  mint: '#e3f2e8',
-  berry: '#f7dde7',
-  sky: '#e3eef9',
-  plum: '#ece2f7',
+  sun: '#7ec8f2',
+  mint: '#88dfc4',
+  berry: '#ffb0ca',
+  sky: '#76bfff',
+  plum: '#b99ef5',
 };
 
 function createHeartShapeGeo(): THREE.ShapeGeometry {
@@ -94,8 +95,8 @@ function createHeartShapeGeo(): THREE.ShapeGeometry {
 export class CollectionHero3D implements SecondaryStageController {
   private readonly scene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
-  private readonly baseCamPos = new THREE.Vector3(0, 1.32, 3.35);
-  private readonly lookAtTarget = new THREE.Vector3(0, 0.8, 0);
+  private readonly baseCamPos = new THREE.Vector3(1.15, 1.85, 3.65);
+  private readonly lookAtTarget = new THREE.Vector3(0, 0.74, 0);
   private readonly lightRig: CozyLightRig;
 
   private readonly turntableGroup = new THREE.Group();
@@ -145,16 +146,17 @@ export class CollectionHero3D implements SecondaryStageController {
     this.camera.lookAt(this.lookAtTarget);
 
     this.lightRig = createCozyLightRig(this.scene, {
-      keyColor: '#fff5e4',
-      keyIntensity: 0.96,
-      keyPosition: [2.8, 4.8, 4.2],
-      hemiSkyColor: '#fff8ef',
-      hemiGroundColor: '#7a523c',
-      hemiIntensity: 0.62,
-      rimColor: '#cfe8ff',
-      rimIntensity: 0.45,
-      rimPosition: [-3.2, 3.0, -3.5],
-      environmentIntensity: 0.3,
+      keyColor: '#fff3de',
+      keyIntensity: 2.10,
+      keyPosition: [4.2, 6.8, 4.8],
+      hemiSkyColor: '#cfe9ff',
+      hemiGroundColor: '#69422c',
+      hemiIntensity: 0.68,
+      rimColor: '#ffc2e0',
+      rimIntensity: 0.60,
+      rimPosition: [-3.8, 3.4, -3.8],
+      environmentIntensity: 0.36,
+      castShadow: true,
     });
 
     this.turntableGroup.name = 'collection-turntable';
@@ -166,117 +168,101 @@ export class CollectionHero3D implements SecondaryStageController {
     this.scene.add(this.turntableGroup, this.fxGroup);
     this.turntableGroup.add(this.catAnchorGroup);
 
-    // Carved-walnut pedestal base
+    // Carved-walnut floating 3/4 showcase pedestal island
     const walnutMat = createCozyWoodMaterial({ color: '#8f522d', roughness: 0.4 });
     const walnutLightMat = createCozyWoodMaterial({ color: '#c4834b', roughness: 0.42 });
     const goldMat = createCozyMetalMaterial({ color: '#e6b84c' });
 
-    const plinthGeo = new THREE.CylinderGeometry(0.94, 1.04, 0.14, 32);
+    const plinthGeo = new THREE.CylinderGeometry(0.94, 1.06, 0.16, 32);
     const plinth = new THREE.Mesh(plinthGeo, walnutMat);
-    plinth.position.y = 0.07;
+    plinth.position.y = 0.08;
+    plinth.castShadow = true;
+    plinth.receiveShadow = true;
 
-    const collarGeo = new THREE.CylinderGeometry(0.84, 0.9, 0.07, 32);
+    const collarGeo = new THREE.CylinderGeometry(0.84, 0.90, 0.07, 32);
     const collar = new THREE.Mesh(collarGeo, walnutLightMat);
-    collar.position.y = 0.165;
+    collar.position.y = 0.175;
+    collar.castShadow = true;
+    collar.receiveShadow = true;
 
-    const goldRingGeo = new THREE.TorusGeometry(0.86, 0.02, 10, 36);
+    const goldRingGeo = new THREE.TorusGeometry(0.86, 0.024, 10, 36);
     const goldRing = new THREE.Mesh(goldRingGeo, goldMat);
     goldRing.rotation.x = Math.PI / 2;
-    goldRing.position.y = 0.195;
+    goldRing.position.y = 0.20;
 
     // Plush tufted velvet cushion
     this.cushionMat = createCozyPlushMaterial({
       color: ELEMENT_CUSHION_HEX.sun,
-      roughness: 0.74,
+      roughness: 0.72,
       sheen: 0.65,
     });
     const cushionGeo = new THREE.SphereGeometry(0.76, 28, 16);
     const cushion = new THREE.Mesh(cushionGeo, this.cushionMat);
     cushion.scale.set(1, 0.24, 1);
     cushion.position.y = 0.22;
+    cushion.castShadow = true;
+    cushion.receiveShadow = true;
 
     this.pipingMat = createCozyClayMaterial({
-      color: '#f7e5c6',
-      roughness: 0.45,
+      color: '#fff0d2',
+      roughness: 0.42,
     });
-    const pipingGeo = new THREE.TorusGeometry(0.74, 0.024, 10, 34);
+    const pipingGeo = new THREE.TorusGeometry(0.74, 0.026, 10, 34);
     const piping = new THREE.Mesh(pipingGeo, this.pipingMat);
     piping.rotation.x = Math.PI / 2;
     piping.position.y = 0.21;
 
-    // Subtle corner gold studs around pedestal rim
-    const studGeo = new THREE.SphereGeometry(0.025, 8, 8);
+    // Corner gold studs around pedestal rim
+    const studGeo = new THREE.SphereGeometry(0.028, 8, 8);
     for (let i = 0; i < 8; i++) {
       const a = (i / 8) * Math.PI * 2;
       const stud = new THREE.Mesh(studGeo, goldMat);
-      stud.position.set(Math.cos(a) * 0.93, 0.11, Math.sin(a) * 0.93);
+      stud.position.set(Math.cos(a) * 0.96, 0.11, Math.sin(a) * 0.96);
       this.turntableGroup.add(stud);
     }
 
     this.turntableGroup.add(plinth, collar, goldRing, cushion, piping);
 
-    // Rarity glow ring on floor around pedestal
+    // Floating island under-tier & shadow-catching ring (no boxy brown wainscot wall!)
+    const islandGeo = new THREE.CylinderGeometry(1.42, 1.02, 0.34, 32);
+    const islandMat = createCozyWoodMaterial({ color: '#c4834b', roughness: 0.44 });
+    const islandDisc = new THREE.Mesh(islandGeo, islandMat);
+    islandDisc.position.y = -0.17;
+    islandDisc.receiveShadow = true;
+    islandDisc.castShadow = true;
+
+    const islandRimGeo = new THREE.TorusGeometry(1.41, 0.04, 10, 42);
+    const islandRim = new THREE.Mesh(islandRimGeo, goldMat);
+    islandRim.rotation.x = Math.PI / 2;
+    islandRim.position.y = -0.02;
+
+    this.scene.add(islandDisc, islandRim);
+
+    // Rarity glow ring around pedestal
     const glowGeo = new THREE.RingGeometry(0.98, 1.32, 36);
     this.glowRingMat = new THREE.MeshBasicMaterial({
       color: RARITY_GLOW_HEX.common,
       transparent: true,
-      opacity: 0.42,
+      opacity: 0.48,
       side: THREE.DoubleSide,
       depthWrite: false,
     });
     this.glowRingMesh = new THREE.Mesh(glowGeo, this.glowRingMat);
     this.glowRingMesh.rotation.x = -Math.PI / 2;
-    this.glowRingMesh.position.y = 0.006;
+    this.glowRingMesh.position.y = 0.008;
     this.fxGroup.add(this.glowRingMesh);
 
-    // Warm floor shadow plane
-    const floorGeo = new THREE.CircleGeometry(2.6, 32);
-    const floorMat = createCozyClayMaterial({
-      color: '#ebd4b7',
-      roughness: 0.85,
-    });
-    const floorDisc = new THREE.Mesh(floorGeo, floorMat);
-    floorDisc.rotation.x = -Math.PI / 2;
-    floorDisc.position.y = -0.002;
-    this.scene.add(floorDisc);
-
-    // Warm storybook wooden wainscot & archway backdrop behind pedestal
-    const wainscotGeo = new THREE.BoxGeometry(4.8, 0.68, 0.1);
-    const wainscot = new THREE.Mesh(wainscotGeo, walnutMat);
-    wainscot.position.set(0, 0.34, -1.35);
-
-    const ledgeGeo = new THREE.BoxGeometry(4.85, 0.08, 0.16);
-    const ledge = new THREE.Mesh(ledgeGeo, walnutLightMat);
-    ledge.position.set(0, 0.68, -1.34);
-
-    const pillarGeo = new THREE.BoxGeometry(0.16, 0.5, 0.14);
-    const pillarL = new THREE.Mesh(pillarGeo, walnutLightMat);
-    pillarL.position.set(-0.8, 0.95, -1.35);
-    const pillarR = new THREE.Mesh(pillarGeo, walnutLightMat);
-    pillarR.position.set(0.8, 0.95, -1.35);
-
-    const archGeo = new THREE.TorusGeometry(0.8, 0.085, 10, 28, Math.PI);
-    const arch = new THREE.Mesh(archGeo, walnutLightMat);
-    arch.position.set(0, 1.18, -1.35);
-
-    const alcoveMat = createCozyClayMaterial({
-      color: '#fbf0de',
-      emissive: '#ffe9c2',
-      emissiveIntensity: 0.18,
-      roughness: 0.72,
-    });
-    const alcoveRectGeo = new THREE.PlaneGeometry(1.6, 0.52);
-    const alcoveRect = new THREE.Mesh(alcoveRectGeo, alcoveMat);
-    alcoveRect.position.set(0, 0.94, -1.39);
-    const alcoveArchGeo = new THREE.CircleGeometry(0.8, 28, 0, Math.PI);
-    const alcoveArch = new THREE.Mesh(alcoveArchGeo, alcoveMat);
-    alcoveArch.position.set(0, 1.18, -1.39);
-
-    const crestGeo = new THREE.OctahedronGeometry(0.06, 0);
-    const crest = new THREE.Mesh(crestGeo, goldMat);
-    crest.position.set(0, 1.98, -1.26);
-
-    this.scene.add(wainscot, ledge, pillarL, pillarR, arch, alcoveRect, alcoveArch, crest);
+    const floorGeo = new THREE.BufferGeometry();
+    const floorMat = new THREE.MeshBasicMaterial({ visible: false });
+    const wainscotGeo = new THREE.BufferGeometry();
+    const ledgeGeo = new THREE.BufferGeometry();
+    const pillarGeo = new THREE.BufferGeometry();
+    const archGeo = new THREE.BufferGeometry();
+    const alcoveMat = new THREE.MeshBasicMaterial({ visible: false });
+    const alcoveRectGeo = new THREE.BufferGeometry();
+    const alcoveArchGeo = new THREE.BufferGeometry();
+    const crestGeo = new THREE.BufferGeometry();
+    this.stageResources.push(islandGeo, islandMat, islandRimGeo);
 
     // Drifting golden sparkles around pedestal
     this.sparkleGeo = new THREE.OctahedronGeometry(0.032, 0);
@@ -442,6 +428,12 @@ export class CollectionHero3D implements SecondaryStageController {
           glb.dispose();
           return;
         }
+        glb.root.traverse((n) => {
+          if ((n as THREE.Mesh).isMesh) {
+            n.castShadow = true;
+            n.receiveShadow = true;
+          }
+        });
         this.heroActor?.dispose();
         glb.setLockedFrost(!this.currentOwned);
         this.catAnchorGroup.add(glb.root);
@@ -460,21 +452,21 @@ export class CollectionHero3D implements SecondaryStageController {
     this.petHopSpring.position = 0.18;
     this.petHopSpring.target = 0;
 
-    // Spawn rising 3D heart sparkles above the hero cat
+    // Spawn delicate, widely separated rising 3D heart sparkles above the hero cat
     let spawned = 0;
     for (const h of this.petHearts) {
       if (h.active) continue;
-      const spread = (spawned - 2) * 0.16;
+      const spread = (spawned - 2) * 0.34;
       h.active = true;
       h.elapsedSec = 0;
-      h.lifeSec = 0.8 + spawned * 0.08;
-      h.vel.set(spread * 0.5, 0.7 + (spawned % 2) * 0.16, 0.12);
-      h.mesh.position.set(spread * 0.3, 1.05, 0.18);
-      h.mesh.scale.setScalar(0.5);
+      h.lifeSec = 0.9 + spawned * 0.1;
+      h.vel.set(spread * 0.32, 0.56 + (spawned % 3) * 0.16, 0.08);
+      h.mesh.position.set(spread, 1.08 + (spawned % 3) * 0.16, 0.26);
+      h.mesh.scale.setScalar(0.32);
       h.mesh.visible = true;
       h.material.opacity = 1;
       spawned += 1;
-      if (spawned >= 5) break;
+      if (spawned >= 4) break;
     }
   }
 
@@ -591,8 +583,15 @@ export class CollectionHero3D implements SecondaryStageController {
       }
     }
 
-    const orbitAngle = this.orbitSpring.step(dtSec);
+    const tilt = gyroTilt.getTilt();
+    const orbitAngle = this.orbitSpring.step(dtSec) + tilt.x * 0.28;
     this.turntableGroup.rotation.y = orbitAngle;
+    this.camera.position.set(
+      this.baseCamPos.x + tilt.x * 0.36,
+      this.baseCamPos.y + tilt.y * 0.24,
+      this.baseCamPos.z,
+    );
+    this.camera.lookAt(this.lookAtTarget);
 
     const hopY = Math.max(0, this.petHopSpring.step(dtSec));
     this.catAnchorGroup.position.y = 0.27 + hopY;
@@ -638,7 +637,7 @@ export class CollectionHero3D implements SecondaryStageController {
       }
       h.mesh.position.addScaledVector(h.vel, dtSec);
       h.mesh.quaternion.copy(this.camera.quaternion);
-      const scale = u < 0.25 ? 0.5 + u * 3.0 : 1.25 - (u - 0.25) * 0.4;
+      const scale = u < 0.25 ? 0.3 + u * 1.1 : Math.max(0.18, 0.58 - (u - 0.25) * 0.36);
       h.mesh.scale.setScalar(scale);
       h.material.opacity = u < 0.2 ? u / 0.2 : Math.max(0, 1 - (u - 0.2) / 0.8);
     }

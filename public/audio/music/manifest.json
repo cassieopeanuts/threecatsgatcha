@@ -1,0 +1,107 @@
+{
+  "home": {
+    "url": "./audio/music/home.mp3",
+    "populated": true,
+    "title": "Sunlit Whisker Loft",
+    "bpm": 88,
+    "mood": "cozy"
+  },
+  "map": {
+    "url": "./audio/music/map.mp3",
+    "populated": true,
+    "title": "Pawstep Atlas",
+    "bpm": 102,
+    "mood": "adventurous"
+  },
+  "gacha": {
+    "url": "./audio/music/gacha.mp3",
+    "populated": true,
+    "title": "Wonder Capsule Waltz",
+    "bpm": 116,
+    "mood": "playful"
+  },
+  "biome_1": {
+    "url": "./audio/music/biome_1.mp3",
+    "populated": true,
+    "title": "Sunny Attic Afternoon",
+    "bpm": 96,
+    "mood": "warm"
+  },
+  "biome_2": {
+    "url": "./audio/music/biome_2.mp3",
+    "populated": true,
+    "title": "Matcha Veranda Breeze",
+    "bpm": 92,
+    "mood": "serene"
+  },
+  "biome_3": {
+    "url": "./audio/music/biome_3.mp3",
+    "populated": true,
+    "title": "Berry Patisserie Parlor",
+    "bpm": 110,
+    "mood": "sweet"
+  },
+  "biome_4": {
+    "url": "./audio/music/biome_4.mp3",
+    "populated": true,
+    "title": "Cloud Rooftop Drift",
+    "bpm": 104,
+    "mood": "airy"
+  },
+  "biome_5": {
+    "url": "./audio/music/biome_5.mp3",
+    "populated": true,
+    "title": "Midnight Bakery Glow",
+    "bpm": 98,
+    "mood": "mystic"
+  },
+  "biome_6": {
+    "url": "./audio/music/biome_6.mp3",
+    "populated": true,
+    "title": "Starlight Observatory",
+    "bpm": 90,
+    "mood": "celestial"
+  },
+  "battle_1": {
+    "url": "./audio/music/battle_1.mp3",
+    "populated": true,
+    "title": "Attic Boss Pounce",
+    "bpm": 128,
+    "mood": "tense"
+  },
+  "battle_2": {
+    "url": "./audio/music/battle_2.mp3",
+    "populated": true,
+    "title": "Bamboo Guardian Clash",
+    "bpm": 132,
+    "mood": "tense"
+  },
+  "battle_3": {
+    "url": "./audio/music/battle_3.mp3",
+    "populated": true,
+    "title": "Patisserie Showdown",
+    "bpm": 136,
+    "mood": "energetic"
+  },
+  "battle_4": {
+    "url": "./audio/music/battle_4.mp3",
+    "populated": true,
+    "title": "Rooftop Tempest",
+    "bpm": 140,
+    "mood": "dramatic"
+  },
+  "battle_5": {
+    "url": "./audio/music/battle_5.mp3",
+    "populated": true,
+    "title": "Midnight Hearth Duel",
+    "bpm": 144,
+    "mood": "dramatic"
+  },
+  "battle_6": {
+    "url": "./audio/music/battle_6.mp3",
+    "populated": true,
+    "title": "Astral Empress Finale",
+    "bpm": 150,
+    "mood": "epic"
+  }
+}

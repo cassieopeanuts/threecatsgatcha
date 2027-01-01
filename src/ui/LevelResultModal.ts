@@ -13,6 +13,8 @@ export interface LevelResultModalActions {
   onNextLevel: () => void;
   onRetryLevel: () => void;
   onWatchAdForMoves: () => void;
+  onChallengeBoss?: (biomeIndex: number) => void;
+  unlockBiomesOverride?: boolean;
 }
 
 function escapeHtml(value: string): string {
@@ -67,8 +69,25 @@ export function renderLevelResultModal(
       : '';
 
   if (isWin) {
+    const completedBiome = levelDef.id % 10 === 0 ? levelDef.id / 10 : 0;
+    const bossPending =
+      completedBiome >= 1 &&
+      !Boolean(state.biomeBossCleared?.[completedBiome]);
+    const canAdvanceNext =
+      hasNextLevel && (!bossPending || Boolean(actions.unlockBiomesOverride));
+
+    const spinWordRu = (n: number): string => {
+      const m100 = Math.abs(n) % 100;
+      const m10 = m100 % 10;
+      if (m100 >= 11 && m100 <= 14) return 'круток';
+      if (m10 === 1) return 'крутка';
+      if (m10 >= 2 && m10 <= 4) return 'крутки';
+      return 'круток';
+    };
     const rewardText = rewardGrantedThisWin
-      ? t(locale, 'modal.rewardSpins', { count: levelDef.rewardSpins })
+      ? locale === 'ru'
+        ? `Награда: +${levelDef.rewardSpins} ${spinWordRu(levelDef.rewardSpins)}`
+        : t(locale, 'modal.rewardSpins', { count: levelDef.rewardSpins })
       : t(locale, 'modal.rewardAlreadyClaimed');
 
     const coinsPillHtml =
@@ -79,6 +98,13 @@ export function renderLevelResultModal(
             <span>${escapeHtml(t(locale, 'modal.rewardCoins', { count: coinsEarnedThisWin }))}</span>
           </div>
         `
+        : '';
+
+    const bossBannerHtml =
+      bossPending && actions.onChallengeBoss
+        ? `<div class="result-boss-gate-note">${escapeHtml(
+            t(locale, 'modal.bossGateTitle', { biome: completedBiome }),
+          )}</div>`
         : '';
 
     container.innerHTML = `
@@ -110,10 +136,18 @@ export function renderLevelResultModal(
           </div>
 
           ${unlockedCatsHtml}
+          ${bossBannerHtml}
 
           <div class="result-actions">
             ${
-              hasNextLevel
+              completedBiome >= 1 && actions.onChallengeBoss
+                ? `<button type="button" class="btn-primary result-btn result-boss-btn" data-testid="result-boss-challenge-btn">👑 ${escapeHtml(
+                    t(locale, 'modal.challengeBoss'),
+                  )}</button>`
+                : ''
+            }
+            ${
+              canAdvanceNext
                 ? `<button type="button" class="btn-primary result-btn" data-testid="next-level-btn">${escapeHtml(t(locale, 'modal.nextLevel'))}</button>`
                 : ''
             }
@@ -124,6 +158,12 @@ export function renderLevelResultModal(
         </div>
       </div>
     `;
+
+    container
+      .querySelector<HTMLButtonElement>('[data-testid="result-boss-challenge-btn"]')
+      ?.addEventListener('click', () => {
+        if (completedBiome >= 1) actions.onChallengeBoss?.(completedBiome);
+      });
 
     container
       .querySelector<HTMLButtonElement>('[data-testid="next-level-btn"]')

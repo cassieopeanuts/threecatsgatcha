@@ -31,13 +31,28 @@ export {
   type PawGeometries,
 } from './pawGeometry.ts';
 export {
+  createCatPawMaterialBank,
   createPawMaterialBank,
   disposePawMaterialBank,
   PAW_VISUAL_SPECS,
+  type CatPawMaterialBank,
+  type HazardOverlayMaterials,
   type PawMaterialBank,
   type PawMaterialSet,
   type PawVisualSpec,
+  type SpecialIndicatorMaterials,
 } from './pawMaterials.ts';
+export {
+  createPawCoatTextureBank,
+  disposePawCoatTextureBank,
+  ELEMENT_COLOR_ANCHORS,
+  PAW_COAT_TEXTURE_SIZE,
+  resolveCatRecipe,
+  type ElementColorAnchor,
+  type PawCoatDescriptor,
+  type PawCoatTextureBank,
+  type PawCoatTexturePair,
+} from './pawCoatTextures.ts';
 export {
   createPawTextureBank,
   disposePawTextureBank,
@@ -45,6 +60,7 @@ export {
 } from './pawTextures.ts';
 export {
   crossFadeActorClip,
+  loadStandaloneGlb,
   spawnActor3D,
   spawnProceduralActor3D,
   SpringValue,
@@ -52,6 +68,7 @@ export {
   type AnimatedActor3D,
   type SpawnActorOptions,
 } from './catActor3D.ts';
+export { gyroTilt, type TiltSample } from './gyroTilt.ts';
 export {
   addWarmUmberOutline,
   clampCozyColor,
@@ -97,12 +114,33 @@ export {
   type ProceduralPawBuildResult,
 } from './proceduralPaws.ts';
 export {
+  BIOME_WORLD_SPECS,
+  buildBiomeWorldMap,
+  type BiomeMapStateInput,
+  type BiomeWorldMapBuildResult,
+  type BiomeWorldSpec,
+  type MapBossPedestalEntry,
+  type MapLevelNodeEntry,
+} from './biomeWorldProps.ts';
+export {
   CatHomeScene3D,
+  computeEdgeBlurStrength,
+  computeExteriorOpacity,
   type CatHomeProjectedCatOverlay,
   type CatHomeProjectedOverlays,
   type CatHomeProjectedSlotOverlay,
+  type CatHomeSceneCallbacks,
   type CatHomeSceneMetrics,
+  type MapPickTarget,
 } from './CatHomeScene3D.ts';
+export {
+  BattleScene3D,
+  type BattleSceneMetrics,
+} from './BattleScene3D.ts';
+export {
+  DiscCarousel3D,
+  type DiscCarouselMetrics,
+} from './DiscCarousel3D.ts';
 export {
   GachaScene3D,
   type GachaCrankProjection,

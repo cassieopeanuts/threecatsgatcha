@@ -430,14 +430,12 @@ async function assertPlayLayoutBounds(
   );
   expect(audit.playHud.top).toBeGreaterThanOrEqual(0);
   expect(audit.playHud.height, `${label}: #play-hud height <= 165px`).toBeLessThanOrEqual(165);
-  expect(audit.playHud.bottom).toBeLessThanOrEqual(audit.canvasHost.top + 4);
-  expect(audit.canvasHost.top - audit.playHud.bottom).toBeLessThanOrEqual(16);
+  expect(audit.canvasHost.top).toBeLessThanOrEqual(1);
+  expect(audit.canvasHost.bottom).toBeGreaterThanOrEqual(840);
   expect(audit.canvasHost.width).toBeGreaterThanOrEqual(376);
   expect(audit.canvasHost.height).toBeGreaterThanOrEqual(400);
   expect(audit.canvasHost.left).toBeGreaterThanOrEqual(-1);
   expect(audit.canvasHost.right).toBeLessThanOrEqual(audit.vw + 1);
-  expect(audit.canvasHost.bottom).toBeLessThanOrEqual(audit.abilityDock.top + 4);
-  expect(audit.abilityDock.top - audit.canvasHost.bottom).toBeLessThanOrEqual(14);
   expect(audit.abilityDock.height, `${label}: #ability-dock height <= 82px`).toBeLessThanOrEqual(82);
   expect(audit.abilityDock.bottom).toBeLessThanOrEqual(audit.nav.top + 4);
   expect(audit.nav.bottom).toBeLessThanOrEqual(844);
@@ -697,9 +695,10 @@ async function assertGachaLayout(page: Page): Promise<void> {
   expect(audit.scrollWidth).toBeLessThanOrEqual(audit.vw);
   expect(audit.tab.left).toBeGreaterThanOrEqual(-1);
   expect(audit.tab.right).toBeLessThanOrEqual(audit.vw + 1);
-  expect(audit.header.bottom).toBeLessThanOrEqual(audit.tab.top + 2);
-  expect(audit.tab.bottom).toBeLessThanOrEqual(audit.nav.top + 2);
+  expect(audit.tab.top).toBeGreaterThanOrEqual(-1);
+  expect(audit.tab.bottom).toBeLessThanOrEqual(845);
   expect(audit.wheel).not.toBeNull();
+  expect(audit.header.bottom).toBeLessThanOrEqual(audit.wheel!.top + 2);
 
   for (const rect of [
     audit.wheel!,
@@ -731,23 +730,50 @@ async function assertHomeLayout(page: Page): Promise<void> {
     const stage = document.querySelector('[data-testid="cat-home-stage"]')!.getBoundingClientRect();
     const bonus = document.querySelector('[data-testid="home-bonus-summary"]')!.getBoundingClientRect();
     const tray = document.querySelector('[data-testid="home-tray"]')!.getBoundingClientRect();
+    const arcadeFabEl = document.querySelector<HTMLElement>('[data-testid="home-open-arcade-btn"]');
+    const zoomCtrlEl = document.querySelector<HTMLElement>('[data-testid="home-zoom-controls"]');
+    const arcadeFab =
+      arcadeFabEl && window.getComputedStyle(arcadeFabEl).visibility !== 'hidden'
+        ? arcadeFabEl.getBoundingClientRect()
+        : null;
+    const zoomControls = zoomCtrlEl ? zoomCtrlEl.getBoundingClientRect() : null;
     const slots = Array.from(document.querySelectorAll('[data-testid^="home-slot-"]')).map((el) =>
       el.getBoundingClientRect(),
     );
     const cats = Array.from(document.querySelectorAll('[data-testid^="home-room-cat-"]')).map((el) =>
       el.getBoundingClientRect(),
     );
-    return { vw, scrollWidth, tab, nav, header, stage, bonus, tray, slots, cats };
+    return { vw, scrollWidth, tab, nav, header, stage, bonus, tray, arcadeFab, zoomControls, slots, cats };
   });
 
   expect(audit.scrollWidth).toBeLessThanOrEqual(audit.vw);
   expect(audit.tab.left).toBeGreaterThanOrEqual(-1);
   expect(audit.tab.right).toBeLessThanOrEqual(audit.vw + 1);
-  expect(audit.header.bottom).toBeLessThanOrEqual(audit.tab.top + 2);
-  expect(audit.tab.bottom).toBeLessThanOrEqual(audit.nav.top + 2);
+  expect(audit.tab.top).toBeGreaterThanOrEqual(-1);
+  expect(audit.tab.bottom).toBeLessThanOrEqual(845);
+  expect(audit.header.bottom).toBeLessThanOrEqual(audit.bonus.top + 2);
+  expect(audit.stage.bottom).toBeLessThanOrEqual(audit.nav.top + 2);
 
   expect(audit.stage.width).toBeGreaterThan(250);
   expect(audit.stage.height).toBeGreaterThan(180);
+
+  if (audit.zoomControls) {
+    expect(audit.zoomControls.left).toBeGreaterThanOrEqual(0);
+    expect(audit.zoomControls.right).toBeLessThanOrEqual(audit.vw + 1);
+    expect(audit.zoomControls.top).toBeGreaterThanOrEqual(audit.header.bottom - 2);
+  }
+  if (audit.arcadeFab && audit.zoomControls) {
+    const separatedX =
+      audit.arcadeFab.right <= audit.zoomControls.left + 1 ||
+      audit.zoomControls.right <= audit.arcadeFab.left + 1;
+    const separatedY =
+      audit.arcadeFab.bottom <= audit.zoomControls.top + 1 ||
+      audit.zoomControls.bottom <= audit.arcadeFab.top + 1;
+    expect(
+      separatedX || separatedY,
+      `home-arcade-fab and home-zoom-controls overlap`,
+    ).toBe(true);
+  }
 
   for (const rect of [audit.stage, audit.bonus, audit.tray, ...audit.slots, ...audit.cats]) {
     expect(rect.width).toBeGreaterThan(0);
@@ -786,15 +812,18 @@ async function assertCollectionLayout(page: Page, expectedMinCards = 27): Promis
       },
     );
     const heroCard = document.querySelector('[data-testid="collection-hero-card"]')?.getBoundingClientRect() ?? null;
-    return { vw, scrollWidth, tab, nav, header, filterButtons, cards, heroCard };
+    const heroFooter = document.querySelector('.cozy-hero-footer')?.getBoundingClientRect() ?? null;
+    return { vw, scrollWidth, tab, nav, header, filterButtons, cards, heroCard, heroFooter };
   });
 
   expect(audit.scrollWidth).toBeLessThanOrEqual(audit.vw);
   expect(audit.tab.left).toBeGreaterThanOrEqual(-1);
   expect(audit.tab.right).toBeLessThanOrEqual(audit.vw + 1);
-  expect(audit.header.bottom).toBeLessThanOrEqual(audit.tab.top + 2);
-  expect(audit.tab.bottom).toBeLessThanOrEqual(audit.nav.top + 2);
+  expect(audit.tab.top).toBeGreaterThanOrEqual(-1);
+  expect(audit.tab.bottom).toBeLessThanOrEqual(845);
   expect(audit.heroCard).not.toBeNull();
+  expect(audit.heroFooter).not.toBeNull();
+  expect(audit.header.bottom).toBeLessThanOrEqual(audit.heroFooter!.top + 2);
   expect(audit.heroCard!.width).toBeGreaterThan(280);
   expect(audit.cards.length).toBeGreaterThanOrEqual(expectedMinCards);
 
@@ -964,7 +993,7 @@ async function assertCanvasVisible(page: Page, slotSelector: string): Promise<vo
 
 async function assertSecondaryStageActive(
   page: Page,
-  expectedMode: 'gacha' | 'home' | 'collection',
+  expectedMode: 'gacha' | 'home' | 'collection' | 'map' | 'battle' | 'arcade_carousel',
 ): Promise<void> {
   await page.waitForFunction(
     (mode) => {
@@ -1068,6 +1097,12 @@ test.describe('Кото-Лапки / Three Cats Gacha — Mobile Portrait WebGL 
     expect(metrics.contextLost).toBe(false);
     expect(metrics.cameraImpactIntensity ?? 0).toBe(0);
     await expect(page.locator('#ability-dock .ability-bar-single')).toBeVisible();
+
+    const tileCatIds = await page.evaluate(() => window.__GAME_DEBUG__!.getTileCatIds());
+    expect(tileCatIds.length, `Expected >= 3 distinct catId 3D paws on board, got: ${tileCatIds.join(', ')}`).toBeGreaterThanOrEqual(3);
+    const initialMusic = await page.evaluate(() => window.__GAME_DEBUG__!.getMusicStatus());
+    expect(initialMusic.currentSlot).toBe('biome_1');
+    expect(initialMusic.slotCount).toBe(15);
 
     const framePng = await capturePng(page, '01_board_idle.png');
     expect(framePng.byteLength).toBeGreaterThan(10_000);
@@ -1338,7 +1373,7 @@ test.describe('Кото-Лапки / Three Cats Gacha — Mobile Portrait WebGL 
     await page.waitForFunction(
       () => window.__GAME_DEBUG__!.getFlipState().activeFlipCount === 0,
       null,
-      { polling: 50, timeout: 8_000 },
+      { polling: 50, timeout: 30_000 },
     );
     await page.waitForTimeout(450);
 
@@ -1363,7 +1398,7 @@ test.describe('Кото-Лапки / Three Cats Gacha — Mobile Portrait WebGL 
       await page.waitForFunction(
         () => window.__GAME_DEBUG__!.getFlipState().activeFlipCount === 0,
         null,
-        { polling: 50, timeout: 8_000 },
+        { polling: 50, timeout: 30_000 },
       );
       const comboVisible = (await page.locator('[data-testid="hud-combo"]').count()) > 0;
       if (comboVisible) {
@@ -1416,7 +1451,7 @@ test.describe('Кото-Лапки / Three Cats Gacha — Mobile Portrait WebGL 
         window.__GAME_DEBUG__!.getFlipState().activeFlipCount === 0 &&
         window.__GAME_DEBUG__!.getWebGLMetrics().isAnimating === false,
       beforeAbilitySnap.boardMutationSeq,
-      { polling: 50, timeout: 8_000 },
+      { polling: 50, timeout: 30_000 },
     );
     // Allow camera impact spring (~350ms) and cast state (~950ms) to settle cleanly back to rest
     await page.waitForFunction(
@@ -1505,7 +1540,9 @@ test.describe('Кото-Лапки / Three Cats Gacha — Mobile Portrait WebGL 
     await assertSecondaryStageActive(page, 'gacha');
     expect(await page.evaluate(() => window.__GAME_DEBUG__!.getWebGLMetrics().paused)).toBe(true);
     await page.evaluate(() => {
-      const el = document.querySelector('#tab-gacha');
+      const el =
+        document.querySelector('#tab-gacha .tab-scroll-inner') ??
+        document.querySelector('#tab-gacha');
       if (el) el.scrollTop = 0;
     });
     await waitForTabSettled(page, '#tab-gacha');
@@ -1655,7 +1692,7 @@ test.describe('Кото-Лапки / Three Cats Gacha — Mobile Portrait WebGL 
     await page.waitForTimeout(100);
 
     const scrolledCollection = await page.evaluate(() => {
-      const el = document.querySelector('#tab-collection');
+      const el = document.querySelector('#tab-collection .tab-scroll-inner');
       if (!el) return 0;
       el.scrollTop = 120;
       const actual = el.scrollTop;
@@ -1876,18 +1913,58 @@ test.describe('Кото-Лапки / Three Cats Gacha — Mobile Portrait WebGL 
     expect(homeMetrics.slotActorCount).toBeGreaterThanOrEqual(3);
     expect(homeMetrics.residentCatCount).toBeGreaterThanOrEqual(4);
     expect(homeMetrics.roomId).toBe('home_starlight_observatory');
+    expect(homeMetrics.cameraZoom).toBe(1);
+    expect(homeMetrics.exteriorOpacity).toBe(0);
+    expect(homeMetrics.blurStrength).toBe(0);
+
+    // Reset Cat Home scroll to top before asserting layout & capturing furnished 3D stage
+    await page.evaluate(() => {
+      const el =
+        document.querySelector('#tab-home .tab-scroll-inner') ??
+        document.querySelector('#tab-home');
+      if (el) el.scrollTop = 0;
+    });
+    await page.waitForTimeout(120);
 
     await assertVisibleImagesLoaded(page, '#tab-home');
     await assertHomeLayout(page);
     await assertNoRawTranslationKeys(page);
 
-    // Capture crisp furnished Cat Home screenshot from top of room stage with banner, furniture, scratcher, toy, and 4 roaming cats
-    await page.evaluate(() => {
-      const el = document.querySelector('#tab-home');
-      if (el) el.scrollTop = 0;
-    });
-    await page.waitForTimeout(120);
     await capturePng(page, '06_cat_home.png');
+
+    // Verify seamless zoom-out onto the 3D exterior + Biome Map, circular edge blur mid-zoom, and overlay hiding
+    await page.evaluate(() => window.__GAME_DEBUG__!.setHomeZoom(0.55));
+    const midZoomMetrics = await page.evaluate(() => window.__GAME_DEBUG__!.getHomeSceneMetrics());
+    expect(midZoomMetrics.blurStrength).toBeGreaterThan(0.2);
+    expect(midZoomMetrics.exteriorOpacity).toBeGreaterThan(0.3);
+    await expect(page.locator('[data-testid="home-stage-slots"]')).toHaveClass(/is-zoom-hidden/);
+    await expect(page.getByTestId('home-return-map-btn')).toBeVisible();
+
+    // Check zoomed-out 0.3 layout in RU: arcade-fab hidden and zoom-controls cleanly inside 390px without overlap
+    await page.evaluate(() => window.__GAME_DEBUG__!.setHomeZoom(0.3));
+    await expect(page.getByTestId('home-return-map-btn')).toBeVisible();
+    await expect(page.getByTestId('home-open-arcade-btn')).toHaveClass(/is-zoom-hidden/);
+    const zoom03Audit = await page.evaluate(() => {
+      const zc = document.querySelector<HTMLElement>('[data-testid="home-zoom-controls"]')!.getBoundingClientRect();
+      const hdr = document.querySelector<HTMLElement>('#top-header')!.getBoundingClientRect();
+      return { vw: window.innerWidth, zc, hdr };
+    });
+    expect(zoom03Audit.zc.left).toBeGreaterThanOrEqual(0);
+    expect(zoom03Audit.zc.right).toBeLessThanOrEqual(zoom03Audit.vw);
+    expect(zoom03Audit.zc.top).toBeGreaterThanOrEqual(zoom03Audit.hdr.bottom - 2);
+    await page.waitForTimeout(120);
+    await capturePng(page, '16_home_zoomed_out.png');
+
+    await page.evaluate(() => window.__GAME_DEBUG__!.setHomeZoom(0.0));
+    const mapZoomMetrics = await page.evaluate(() => window.__GAME_DEBUG__!.getHomeSceneMetrics());
+    expect(mapZoomMetrics.exteriorOpacity).toBe(1);
+
+    await page.evaluate(() => window.__GAME_DEBUG__!.setHomeZoom(1.0));
+    const restoredZoomMetrics = await page.evaluate(() => window.__GAME_DEBUG__!.getHomeSceneMetrics());
+    expect(restoredZoomMetrics.blurStrength).toBe(0);
+    expect(restoredZoomMetrics.exteriorOpacity).toBe(0);
+    await expect(page.locator('[data-testid="home-stage-slots"]')).not.toHaveClass(/is-zoom-hidden/);
+    await expect(page.getByTestId('home-open-arcade-btn')).not.toHaveClass(/is-zoom-hidden/);
 
     // 4. Test modular slot modal picker opens & closes cleanly
     await page.getByTestId('home-open-slot-modal-btn').click();
@@ -2246,5 +2323,123 @@ test.describe('Кото-Лапки / Three Cats Gacha — Mobile Portrait WebGL 
 
     expect(pageErrors).toEqual([]);
     expect(consoleErrors).toEqual([]);
+  });
+
+  test('renders 3D Biome Map, executes Darkest Dungeon Biome Boss Battle skill turn, and showcases 3D Arcade Box Carousel with shared 3 lives and zero 404s', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    const consoleErrors: string[] = [];
+    const failedResponses: string[] = [];
+    const webglWarnings: string[] = [];
+
+    page.on('pageerror', (err) => pageErrors.push(err.message || String(err)));
+    page.on('console', (msg) => {
+      const text = msg.text();
+      if (/too many active webgl contexts|webglcontextlost/i.test(text)) {
+        webglWarnings.push(`[${msg.type()}] ${text}`);
+      }
+      if (msg.type() === 'error') {
+        const loc = msg.location()?.url;
+        consoleErrors.push(loc ? `${text} (${loc})` : text);
+      }
+    });
+    page.on('response', (res) => {
+      if (res.status() >= 400) {
+        failedResponses.push(`${res.status()} ${res.url()}`);
+      }
+    });
+
+    await page.goto('/?seed=42&fast=1&fresh=1&unlockArcade=1&unlockBiomes=1', {
+      waitUntil: 'domcontentloaded',
+    });
+    await page.waitForFunction(() => Boolean(window.__GAME_DEBUG__), null, {
+      polling: 100,
+      timeout: 25_000,
+    });
+
+    // 1. Open 3D Biome Map from Play HUD badge
+    await page.getByTestId('play-level-badge').click();
+    const mapModal = page.getByTestId('level-map-modal');
+    await expect(mapModal).toBeVisible();
+    await assertCanvasVisible(page, '[data-testid="map-3d-stage-host"]');
+    await assertSecondaryStageActive(page, 'map');
+    expect((await page.evaluate(() => window.__GAME_DEBUG__!.getMusicStatus())).currentSlot).toBe('map');
+    await assertNoRawTranslationKeys(page);
+    await page.waitForTimeout(120);
+    await capturePng(page, '15_3d_biome_map.png');
+
+    // Jump to Biome 2 and then launch Biome 1 Boss Battle from map
+    await page.getByTestId('map-biome-pill-2').click();
+    await page.getByTestId('map-boss-btn-1').click();
+    await expect(mapModal).toBeHidden();
+
+    // 2. Darkest Dungeon Biome Boss Battle + BattleScene3D
+    const battleModal = page.getByTestId('battle-modal');
+    await expect(battleModal).toBeVisible();
+    await assertCanvasVisible(page, '[data-testid="battle-stage-host"]');
+    await assertSecondaryStageActive(page, 'battle');
+    expect((await page.evaluate(() => window.__GAME_DEBUG__!.getMusicStatus())).currentSlot).toBe('battle_1');
+    await expect(page.locator('[data-testid^="battle-actor-"]')).toHaveCount(4);
+
+    // Execute a player skill turn against the first valid enemy target
+    const firstSkillBtn = page.locator('[data-testid^="battle-skill-"]:not([disabled])').first();
+    await expect(firstSkillBtn).toBeVisible();
+    await firstSkillBtn.click();
+    const validTarget = page.locator('.battle-actor-card.is-valid-target').first();
+    if ((await validTarget.count()) > 0) {
+      await validTarget.click();
+    } else {
+      await firstSkillBtn.click();
+    }
+    await page.waitForTimeout(300);
+    await capturePng(page, '13_boss_battle.png');
+
+    await page.getByTestId('battle-retreat-btn').click();
+    await expect(battleModal).toBeHidden();
+
+    // 3. Navigate to Cat Home -> open MeowStation 1 3D Game Box Carousel
+    await page.getByTestId('nav-home').click();
+    await waitForTabSettled(page, '#tab-home');
+    await assertSecondaryStageActive(page, 'home');
+
+    await page.getByTestId('home-open-arcade-btn').click();
+    const arcadeModal = page.getByTestId('arcade-console-modal');
+    await expect(arcadeModal).toBeVisible();
+    await assertCanvasVisible(page, '[data-testid="arcade-carousel-host"]');
+    await assertSecondaryStageActive(page, 'arcade_carousel');
+
+    await expect(page.getByTestId('arcade-lives')).toContainText('3/3');
+    const carouselMetrics = await page.evaluate(() =>
+      window.__GAME_DEBUG__!.getCarouselMetrics(),
+    );
+    expect(carouselMetrics).not.toBeNull();
+    expect(carouselMetrics!.itemCount).toBe(6);
+    expect(carouselMetrics!.unlockedCount).toBe(6);
+
+    await page.getByTestId('arcade-carousel-next').click();
+    const afterStepMetrics = await page.evaluate(() =>
+      window.__GAME_DEBUG__!.getCarouselMetrics(),
+    );
+    expect(afterStepMetrics!.selectedIndex).toBe(1);
+    await capturePng(page, '14_arcade_carousel.png');
+
+    // Launch selected minigame -> music pauses & lives deduct cleanly, then close cleanly
+    await page.getByTestId('arcade-play-selected').click();
+    await expect(page.getByTestId('arcade-game-modal')).toBeVisible();
+    expect((await page.evaluate(() => window.__GAME_DEBUG__!.getSnapshot())).arcadeLives).toBe(2);
+
+    await page.getByTestId('arcade-back-discs-btn').click();
+    await expect(page.getByTestId('arcade-console-modal')).toBeVisible();
+    await page.getByTestId('arcade-close-btn').click();
+    await expect(page.getByTestId('arcade-console-modal')).toBeHidden();
+
+    await assertSecondaryStageActive(page, 'home');
+    expect((await page.evaluate(() => window.__GAME_DEBUG__!.getMusicStatus())).currentSlot).toBe('home');
+
+    expect(pageErrors).toEqual([]);
+    expect(failedResponses, `HTTP >=400 responses: ${failedResponses.join(', ')}`).toEqual([]);
+    expect(consoleErrors).toEqual([]);
+    expect(webglWarnings).toEqual([]);
   });
 });

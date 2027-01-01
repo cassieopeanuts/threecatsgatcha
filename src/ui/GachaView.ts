@@ -1,5 +1,5 @@
 import { getCatAssets, PAW_ASSET_URLS } from '../assets/catAssets.ts';
-import { HOME_BG_URLS, HOME_ITEM_URLS } from '../assets/homeAssets.ts';
+import { DISC_THUMB_URL, HOME_BG_URLS, HOME_ITEM_URLS } from '../assets/homeAssets.ts';
 import { GAME_CONFIG } from '../config.ts';
 import type {
   CatalogItemKind,
@@ -57,6 +57,7 @@ const KIND_KEYS: Record<CatalogItemKind, TranslationKey> = {
   scratcher: 'gacha.itemType.scratcher',
   toy: 'gacha.itemType.toy',
   home: 'gacha.itemType.home',
+  disc: 'gacha.itemType.disc',
 };
 
 function escapeHtml(value: string): string {
@@ -97,6 +98,16 @@ function getEntryDisplayMeta(
       desc: t(locale, item.home.descKey),
       imageUrl: HOME_BG_URLS[item.id] ?? '',
       stageClass: 'pull-stage--kind-home',
+      pawUrl: null,
+      elementLabel: null,
+    };
+  }
+  if (item.kind === 'disc') {
+    return {
+      name: locale === 'ru' ? item.discTitleRu : item.discTitleEn,
+      desc: locale === 'ru' ? item.discDescRu : item.discDescEn,
+      imageUrl: DISC_THUMB_URL,
+      stageClass: 'pull-stage--kind-disc',
       pawUrl: null,
       elementLabel: null,
     };

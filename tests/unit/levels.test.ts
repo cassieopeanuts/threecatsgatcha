@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { GAME_CONFIG } from '../../src/config.ts';
-import { findValidMoves } from '../../src/core/board.ts';
+import {
+  createInitialPlayableBoard,
+  findMatches,
+  findValidMoves,
+} from '../../src/core/board.ts';
 import {
   areAllObjectivesMet,
   createInitialLevelState,
@@ -81,8 +85,8 @@ function findInvalidSwap(board: BoardGrid): [CellCoord, CellCoord] {
 }
 
 describe('levels and GameStore progression', () => {
-  it('defines 10 curated levels with valid objectives, move limits, and positive rewardSpins', () => {
-    expect(LEVELS.length).toBe(10);
+  it('defines 60 curated & chaptered Candy Crush levels with valid objectives, move limits, star thresholds, and positive rewardSpins', () => {
+    expect(LEVELS.length).toBe(60);
     for (let i = 0; i < LEVELS.length; i++) {
       const lvl = LEVELS[i];
       expect(lvl.id).toBe(i + 1);
@@ -247,5 +251,53 @@ describe('levels and GameStore progression', () => {
     const blocked = store.attemptSwap({ row: 0, col: 2 }, { row: 1, col: 2 });
     expect(blocked.valid).toBe(false);
     expect(store.getSnapshot().level.movesLeft).toBe(0);
+  });
+
+  it('keeps Level 1 clean, verifies all 60 levels are initially playable, and evaluates clear_blocker & trigger_special objectives', () => {
+    expect(LEVELS[0].hazards).toBeUndefined();
+
+    for (const lvl of LEVELS) {
+      const options = {
+        rows: lvl.rows,
+        cols: lvl.cols,
+        minMatch: GAME_CONFIG.board.minMatch,
+        tileKinds: GAME_CONFIG.board.tileKinds,
+        hazards: lvl.hazards,
+      };
+      const board = createInitialPlayableBoard(options, createRng(1000 + lvl.id), lvl.hazards);
+      expect(findMatches(board, options.minMatch, lvl.hazards)).toEqual([]);
+      expect(findValidMoves(board, options.minMatch, lvl.hazards).length).toBeGreaterThan(0);
+
+      for (const obj of lvl.objectives) {
+        if (obj.type === 'clear_blocker') {
+          let available = 0;
+          for (const row of lvl.hazards ?? []) {
+            for (const cell of row) {
+              if (cell && !cell.blocked && cell.blocker === obj.blocker) {
+                available++;
+              }
+            }
+          }
+          expect(available).toBeGreaterThanOrEqual(obj.target);
+        }
+      }
+    }
+
+    const lvl5 = getLevelById(5);
+    const st = createInitialLevelState(lvl5);
+    expect(st.clearedBlockersByKind.crate).toBe(0);
+    expect(st.specialsTriggered).toBe(0);
+
+    const crateObj = lvl5.objectives.find((o) => o.type === 'clear_blocker')!;
+    const specialObj = lvl5.objectives.find((o) => o.type === 'trigger_special')!;
+    expect(isObjectiveMet(crateObj, st)).toBe(false);
+    expect(isObjectiveMet(specialObj, st)).toBe(false);
+
+    st.clearedBlockersByKind.crate = 4;
+    st.specialsTriggered = 1;
+    expect(getObjectiveProgress(crateObj, st)).toEqual({ current: 4, target: 4 });
+    expect(getObjectiveProgress(specialObj, st)).toEqual({ current: 1, target: 1 });
+    expect(isObjectiveMet(crateObj, st)).toBe(true);
+    expect(isObjectiveMet(specialObj, st)).toBe(true);
   });
 });

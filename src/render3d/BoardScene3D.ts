@@ -7,8 +7,11 @@ import type {
   BoardGrid,
   CascadeStep,
   CellCoord,
+  CellHazard,
+  HazardGrid,
   Tile,
   TileKind,
+  TileSpecial,
 } from '../core/types.ts';
 import {
   ATTIC_BENCH_TOP_Y,
@@ -33,10 +36,18 @@ import {
 import { CAT_VISUAL_RECIPES, getCatBodyHeight } from './proceduralCats.ts';
 import { createPawGeometries, disposePawGeometries, type PawGeometries } from './pawGeometry.ts';
 import {
-  createPawMaterialBank,
-  disposePawMaterialBank,
+  createLightPoolTexture,
+  createSkyGradientTexture,
+  createWallpaperTexture,
+  createWoodPlankTexture,
+} from './roomTextures.ts';
+import { resolveCatRecipe } from './pawCoatTextures.ts';
+import {
+  createCatPawMaterialBank,
   PAW_VISUAL_SPECS,
-  type PawMaterialBank,
+  type CatPawMaterialBank,
+  type HazardOverlayMaterials,
+  type SpecialIndicatorMaterials,
 } from './pawMaterials.ts';
 
 export interface BoardScene3DOptions {
@@ -86,13 +97,272 @@ export interface WebGLMetrics {
 interface TileInstance {
   id: number;
   kind: TileKind;
+  catId: string;
+  special: TileSpecial;
   row: number;
   col: number;
   group: THREE.Group;
   pawMesh: THREE.Mesh;
-  actor?: AnimatedActor3D;
+  cushionMesh: THREE.Mesh;
+  specialGroup: THREE.Group | null;
   squishSpring: SpringValue;
   disposed: boolean;
+}
+
+export function resolveTileCatId(tile: Pick<Tile, 'kind' | 'catId'>): string {
+  return resolveCatRecipe(tile.catId, tile.kind).id;
+}
+
+export function getDistinctTileCatIdsFromGrid(grid: BoardGrid): string[] {
+  const seen = new Set<string>();
+  for (const row of grid) {
+    if (!row) continue;
+    for (const cell of row) {
+      if (!cell) continue;
+      seen.add(resolveTileCatId(cell));
+    }
+  }
+  return Array.from(seen).sort();
+}
+
+export function getHazardSignature(hazard: CellHazard | null | undefined): string {
+  if (!hazard) return 'none';
+  if (hazard.blocked) return 'blocked';
+  const layers = hazard.layers ?? 1;
+  if (!hazard.blocker || layers <= 0) return 'none';
+  return `${hazard.blocker}:${layers}`;
+}
+
+export function buildSpecialOverlayGroup(
+  special: TileSpecial,
+  geometries: PawGeometries,
+  mats: SpecialIndicatorMaterials,
+): THREE.Group | null {
+  if (special === 'none') return null;
+
+  const group = new THREE.Group();
+  group.name = `special_${special}`;
+
+  if (special === 'line_h' || special === 'line_v') {
+    const isVert = special === 'line_v';
+    const holder = new THREE.Group();
+    if (isVert) {
+      holder.rotation.z = Math.PI / 2;
+    }
+
+    // Sleek glowing ribbon along bottom edge so central paw pad stays completely clear
+    const bar = new THREE.Mesh(geometries.specials.lineBar, mats.lineRibbon);
+    bar.position.set(0, -0.31, 0.135);
+    bar.scale.set(0.88, 0.45, 0.65);
+
+    const arrowL = new THREE.Mesh(geometries.specials.lineArrow, mats.lineArrow);
+    arrowL.position.set(-0.37, -0.31, 0.145);
+    arrowL.rotation.z = Math.PI;
+    arrowL.scale.setScalar(0.85);
+
+    const arrowR = new THREE.Mesh(geometries.specials.lineArrow, mats.lineArrow);
+    arrowR.position.set(0.37, -0.31, 0.145);
+    arrowR.scale.setScalar(0.85);
+
+    // Subtle mirror ribbon on back face so 3D flip retains special badge readability
+    const barBack = new THREE.Mesh(geometries.specials.lineBar, mats.lineRibbon);
+    barBack.position.set(0, -0.31, -0.135);
+    barBack.scale.set(0.88, 0.45, 0.65);
+
+    holder.add(bar, arrowL, arrowR, barBack);
+    group.add(holder);
+    return group;
+  }
+
+  if (special === 'bomb') {
+    const orb = new THREE.Mesh(geometries.specials.bombOrb, mats.bombOrb);
+    orb.position.set(0.22, 0.22, 0.155);
+    orb.scale.setScalar(1.08);
+
+    const fuse = new THREE.Mesh(geometries.specials.bombFuse, mats.bombFuse);
+    fuse.position.set(0.29, 0.33, 0.168);
+    fuse.rotation.z = -0.52;
+
+    const spark = new THREE.Mesh(geometries.specials.bombSpark, mats.bombSpark);
+    spark.position.set(0.35, 0.40, 0.178);
+    spark.name = 'bomb_spark';
+
+    group.add(orb, fuse, spark);
+    return group;
+  }
+
+  // 'prism'
+  const ring = new THREE.Mesh(geometries.specials.prismRing, mats.prismRing);
+  ring.position.set(0, 0, 0.045);
+  ring.name = 'prism_ring';
+  group.add(ring);
+
+  const offsets: Array<[number, number]> = [
+    [0.39, 0],
+    [-0.39, 0],
+    [0, 0.39],
+    [0, -0.39],
+  ];
+  for (const [cx, cy] of offsets) {
+    const crystal = new THREE.Mesh(geometries.specials.prismCrystal, mats.prismCrystal);
+    crystal.position.set(cx, cy, 0.065);
+    group.add(crystal);
+  }
+  return group;
+}
+
+export function buildHazardCellGroup(
+  hazard: CellHazard,
+  geometries: PawGeometries,
+  mats: HazardOverlayMaterials,
+): THREE.Group | null {
+  if (!hazard) return null;
+
+  if (hazard.blocked) {
+    const group = new THREE.Group();
+    group.name = 'hazard_blocked';
+    const cap = new THREE.Mesh(geometries.hazards.blockedCap, mats.blockedCap);
+    cap.position.set(0, 0, -0.142);
+    group.add(cap);
+    return group;
+  }
+
+  const layers = hazard.layers ?? 1;
+  if (!hazard.blocker || layers <= 0) return null;
+
+  const group = new THREE.Group();
+  group.name = `hazard_${hazard.blocker}_${layers}`;
+
+  switch (hazard.blocker) {
+    case 'crate': {
+      const box = new THREE.Mesh(
+        geometries.hazards.crateBox,
+        layers >= 2 ? mats.crateWood : mats.crateCracked,
+      );
+      box.position.set(0, 0, 0.02);
+      box.castShadow = true;
+      box.receiveShadow = true;
+
+      // Proper 4-sided raised wooden crate frame + subtle single diagonal brace
+      const topRail = new THREE.Mesh(geometries.hazards.crateSlat, mats.crateSlat);
+      topRail.position.set(0, 0.34, 0.036);
+      topRail.scale.set(0.96, 0.72, 1.0);
+      const botRail = new THREE.Mesh(geometries.hazards.crateSlat, mats.crateSlat);
+      botRail.position.set(0, -0.34, 0.036);
+      botRail.scale.set(0.96, 0.72, 1.0);
+      const leftRail = new THREE.Mesh(geometries.hazards.crateSlat, mats.crateSlat);
+      leftRail.position.set(-0.34, 0, 0.036);
+      leftRail.rotation.z = Math.PI / 2;
+      leftRail.scale.set(0.96, 0.72, 1.0);
+      const rightRail = new THREE.Mesh(geometries.hazards.crateSlat, mats.crateSlat);
+      rightRail.position.set(0.34, 0, 0.036);
+      rightRail.rotation.z = Math.PI / 2;
+      rightRail.scale.set(0.96, 0.72, 1.0);
+
+      // Cozy planked wooden toy crate (horizontal slat seams + outer frame + subtle brass rivets)
+      const midSlat = new THREE.Mesh(geometries.hazards.crateSlat, mats.crateSlat);
+      midSlat.position.set(0, 0.0, 0.033);
+      midSlat.scale.set(0.92, 0.36, 0.6);
+      const topSlat = new THREE.Mesh(geometries.hazards.crateSlat, mats.crateSlat);
+      topSlat.position.set(0, 0.21, 0.033);
+      topSlat.scale.set(0.92, 0.32, 0.6);
+      const botSlat = new THREE.Mesh(geometries.hazards.crateSlat, mats.crateSlat);
+      botSlat.position.set(0, -0.21, 0.033);
+      botSlat.scale.set(0.92, 0.32, 0.6);
+
+      group.add(box, topRail, botRail, leftRail, rightRail, topSlat, midSlat, botSlat);
+      // 4 subtle brass corner rivets
+      for (const [rx, ry] of [[-0.29, 0.29], [0.29, 0.29], [-0.29, -0.29], [0.29, -0.29]] as const) {
+        const rivet = new THREE.Mesh(geometries.hazards.yarnKnot, mats.crateSlat);
+        rivet.position.set(rx, ry, 0.056);
+        rivet.scale.setScalar(0.32);
+        group.add(rivet);
+      }
+
+      if (layers === 1) {
+        const crackA = new THREE.Mesh(geometries.hazards.crateCrack, mats.crateCrackLine);
+        crackA.position.set(-0.08, 0.14, 0.044);
+        crackA.rotation.z = 0.24;
+        crackA.scale.set(0.58, 0.42, 0.5);
+        group.add(crackA);
+      }
+      return group;
+    }
+
+    case 'ice': {
+      const shell = new THREE.Mesh(
+        geometries.hazards.iceShell,
+        layers >= 2 ? mats.iceOuter : mats.iceCracked,
+      );
+      shell.position.set(0, 0, 0.04);
+      group.add(shell);
+
+      const corners: Array<[number, number]> =
+        layers >= 2
+          ? [
+              [-0.31, 0.31],
+              [0.31, 0.31],
+              [-0.31, -0.31],
+              [0.31, -0.31],
+            ]
+          : [
+              [-0.31, 0.31],
+              [0.31, -0.31],
+            ];
+      for (const [sx, sy] of corners) {
+        const shard = new THREE.Mesh(geometries.hazards.iceShard, mats.iceShard);
+        shard.position.set(sx, sy, 0.175);
+        shard.rotation.set(0.4, 0.3, sx * sy * 2.5);
+        group.add(shard);
+      }
+      return group;
+    }
+
+    case 'yarn_lock': {
+      // Crossed cozy wool yarn ribbons + fluffy corner pom-pom knot
+      const strandA = new THREE.Mesh(geometries.hazards.yarnStrand, mats.yarnStrand);
+      strandA.position.set(0, 0, 0.058);
+      strandA.rotation.set(0.95, 0.0, 0.78);
+      strandA.scale.set(0.92, 0.92, 0.52);
+
+      const strandB = new THREE.Mesh(geometries.hazards.yarnStrand, mats.yarnStrand);
+      strandB.position.set(0, 0, 0.058);
+      strandB.rotation.set(0.95, 0.0, -0.78);
+      strandB.scale.set(0.92, 0.92, 0.52);
+
+      const knot = new THREE.Mesh(geometries.hazards.yarnKnot, mats.yarnKnot);
+      knot.position.set(0.0, 0.0, 0.168);
+      knot.scale.setScalar(0.96);
+
+      group.add(strandA, strandB, knot);
+      return group;
+    }
+
+    case 'crust': {
+      const pad = new THREE.Mesh(
+        geometries.hazards.crustPad,
+        layers >= 2 ? mats.crustFull : mats.crustCracked,
+      );
+      pad.position.set(0, 0, -0.092);
+      pad.scale.set(1.04, 1.04, 1);
+      group.add(pad);
+      if (layers === 1) {
+        const crack = new THREE.Mesh(geometries.hazards.crateCrack, mats.crateCrackLine);
+        crack.position.set(0, -0.34, -0.056);
+        crack.scale.set(0.65, 0.7, 0.2);
+        group.add(crack);
+      }
+      return group;
+    }
+
+    case 'honey': {
+      const glaze = new THREE.Mesh(geometries.hazards.honeyPad, mats.honeyGlaze);
+      glaze.position.set(0, 0, -0.088);
+      glaze.scale.set(1.05, 1.05, 1);
+      group.add(glaze);
+      return group;
+    }
+  }
 }
 
 interface CompanionCatSlot {
@@ -320,6 +590,7 @@ export class BoardScene3D {
   private envTarget: THREE.WebGLRenderTarget;
 
   private readonly boardGroup: THREE.Group;
+  private readonly hazardsGroup: THREE.Group;
   private readonly tilesGroup: THREE.Group;
   private readonly vfxGroup: THREE.Group;
   private readonly companionGroup: THREE.Group;
@@ -328,11 +599,11 @@ export class BoardScene3D {
   private readonly selectionRingMat: THREE.MeshBasicMaterial;
   private readonly trayGlowMat: THREE.MeshBasicMaterial;
   private readonly trayGlowTexture: THREE.CanvasTexture;
-  private readonly rimAccentMat: THREE.MeshPhysicalMaterial;
+  private readonly rimAccentMat: THREE.MeshStandardMaterial;
   private readonly popupOverlayEl: HTMLDivElement;
 
   private readonly pawGeometries: PawGeometries;
-  private readonly pawMaterials: PawMaterialBank;
+  private readonly pawMaterials: CatPawMaterialBank;
   private readonly sparklePool: SparkleParticle[] = [];
   private readonly shockwavePool: ShockwaveRing[] = [];
   private readonly orbPool: MatchEnergyOrb[] = [];
@@ -342,6 +613,9 @@ export class BoardScene3D {
   private readonly companionSlots: CompanionCatSlot[] = [];
   private readonly disposableGeometries: THREE.BufferGeometry[] = [];
   private readonly disposableMaterials: THREE.Material[] = [];
+  private readonly disposableTextures: THREE.Texture[] = [];
+  private readonly tileCushionGeo: RoundedBoxGeometry;
+  private readonly tileCushionMats = new Map<TileKind, THREE.MeshStandardMaterial>();
 
   private readonly cameraRestPosition = new THREE.Vector3(0, 0, 22);
   private readonly cameraRestTarget = new THREE.Vector3(0, 1.1, 0);
@@ -360,13 +634,16 @@ export class BoardScene3D {
   private dustMoteData: DustMoteData[] = [];
 
   private readonly tilesById = new Map<number, TileInstance>();
+  private readonly hazardCells = new Map<string, { sig: string; group: THREE.Group }>();
   private readonly raycaster = new THREE.Raycaster();
   private readonly boardPlane = new THREE.Plane(new THREE.Vector3(0, 0, 1), 0);
   private readonly scratchProjVec = new THREE.Vector3();
 
   private pendingSteps: CascadeStep[] = [];
   private pendingFinalGrid: BoardGrid | null = null;
+  private pendingFinalHazards: HazardGrid | null = null;
   private phase: AnimationPhase = { type: 'idle' };
+  private fastMode = false;
   private flipHold = false;
   private selectedCoord: CellCoord | null = null;
   private hintPair: [CellCoord, CellCoord] | null = null;
@@ -406,16 +683,19 @@ export class BoardScene3D {
     THREE.ColorManagement.enabled = true;
 
     this.scene = new THREE.Scene();
+    this.scene.background = new THREE.Color('#7ec8f2');
     this.camera = new THREE.PerspectiveCamera(CAMERA_FOV_DEG, 1, 0.1, 100);
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
-      alpha: true,
+      alpha: false,
       powerPreference: 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.0;
+    this.renderer.toneMappingExposure = 1.04;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 
     const canvas = this.renderer.domElement;
@@ -445,21 +725,35 @@ export class BoardScene3D {
     this.setupLighting();
 
     this.boardGroup = new THREE.Group();
+    this.hazardsGroup = new THREE.Group();
+    this.hazardsGroup.name = 'board-hazards';
     this.tilesGroup = new THREE.Group();
     this.vfxGroup = new THREE.Group();
     this.companionGroup = new THREE.Group();
     this.companionGroup.name = 'board-companion-cats';
     this.scene.add(this.boardGroup);
+    this.boardGroup.add(this.hazardsGroup);
     this.boardGroup.add(this.tilesGroup);
     this.boardGroup.add(this.vfxGroup);
     this.boardGroup.add(this.companionGroup);
 
     this.pawGeometries = createPawGeometries();
-    this.pawMaterials = createPawMaterialBank(() => {
-      if (!this.disposed) {
-        this.renderFrame();
-      }
-    });
+    this.pawMaterials = createCatPawMaterialBank();
+    this.tileCushionGeo = new RoundedBoxGeometry(0.86, 0.86, 0.048, 3, 0.20);
+    this.disposableGeometries.push(this.tileCushionGeo);
+    for (const k of ['sun', 'mint', 'berry', 'sky', 'plum'] as const) {
+      const sp = PAW_VISUAL_SPECS[k];
+      const cm = new THREE.MeshStandardMaterial({
+        color: new THREE.Color(sp.rimColor),
+        emissive: new THREE.Color(sp.rimColor),
+        emissiveIntensity: 0.16,
+        roughness: 0.24,
+        metalness: 0.06,
+        envMapIntensity: 0.85,
+      });
+      this.tileCushionMats.set(k, cm);
+      this.disposableMaterials.push(cm);
+    }
 
     const trayResult = this.buildBoardTray();
     this.trayGlowMat = trayResult.glowMat;
@@ -468,6 +762,7 @@ export class BoardScene3D {
 
     this.atticStage = createAtticBenchAndBackdrop();
     this.boardGroup.add(this.atticStage.group);
+    this.buildPlayAtticEnvironment();
 
     const ringResult = this.buildSelectionRing();
     this.selectionRing = ringResult.ring;
@@ -488,20 +783,135 @@ export class BoardScene3D {
   }
 
   private setupLighting(): void {
-    const hemi = new THREE.HemisphereLight('#ffffff', '#6e5854', 0.54);
+    const hemi = new THREE.HemisphereLight('#d2ecff', '#7a5234', 0.68);
     this.scene.add(hemi);
 
-    const keyLight = new THREE.DirectionalLight('#fff9f0', 0.88);
-    keyLight.position.set(4.2, 5.5, 8.5);
+    const keyLight = new THREE.DirectionalLight('#fff4d8', 1.48);
+    keyLight.position.set(5.2, 7.6, 10.2);
+    keyLight.castShadow = true;
+    keyLight.shadow.mapSize.set(1024, 1024);
+    keyLight.shadow.camera.near = 2;
+    keyLight.shadow.camera.far = 28;
+    keyLight.shadow.camera.left = -7;
+    keyLight.shadow.camera.right = 7;
+    keyLight.shadow.camera.top = 9;
+    keyLight.shadow.camera.bottom = -7;
+    keyLight.shadow.bias = -0.0006;
+    keyLight.shadow.normalBias = 0.03;
     this.scene.add(keyLight);
 
-    const rimLight = new THREE.DirectionalLight('#dceeff', 0.46);
-    rimLight.position.set(-4.8, 4.2, -3.4);
+    const rimLight = new THREE.DirectionalLight('#ffd6e8', 0.56);
+    rimLight.position.set(-5.4, 5.2, -3.6);
     this.scene.add(rimLight);
 
-    const warmFill = new THREE.DirectionalLight('#ffe6d6', 0.22);
+    const warmFill = new THREE.DirectionalLight('#ffe6d6', 0.24);
     warmFill.position.set(0.6, -4.6, 6.8);
     this.scene.add(warmFill);
+  }
+
+  private buildPlayAtticEnvironment(): void {
+    const atticGroup = new THREE.Group();
+    atticGroup.name = 'play-3d-attic-environment';
+
+    const woodTex = createWoodPlankTexture('#cf9458', '#8a5229', '#5a3217');
+    const wallTex = createWallpaperTexture('#fae8cf', '#d5a87a');
+    const skyTex = createSkyGradientTexture('#68b8f5', '#ffdcb4', '#fff5d4');
+    const poolTex = createLightPoolTexture('rgba(255, 245, 200, 0.45)', 'rgba(255, 210, 140, 0.10)');
+    this.disposableTextures.push(woodTex, wallTex, skyTex, poolTex);
+
+    const wallMat = new THREE.MeshStandardMaterial({ map: wallTex, roughness: 0.80, metalness: 0.0 });
+    const beamMat = new THREE.MeshStandardMaterial({ map: woodTex, roughness: 0.52, metalness: 0.04 });
+    const trimMat = new THREE.MeshStandardMaterial({ color: '#7a4623', roughness: 0.48, metalness: 0.06 });
+    const skyMat = new THREE.MeshBasicMaterial({ map: skyTex });
+    const poolMat = new THREE.MeshBasicMaterial({ map: poolTex, transparent: true, depthWrite: false });
+    const cloudMat = new THREE.MeshBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.90 });
+
+    const wallZ = -3.45;
+    // Left, right, bottom, top recessed wall panels leaving a crisp sunlit attic window opening
+    const makePanel = (w: number, h: number, d: number, x: number, y: number, z: number, mat: THREE.Material) => {
+      const geo = new THREE.BoxGeometry(w, h, d);
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.set(x, y, z);
+      mesh.receiveShadow = true;
+      this.disposableGeometries.push(geo);
+      atticGroup.add(mesh);
+      return mesh;
+    };
+
+    makePanel(9.5, 26.0, 0.4, -7.25, 2.0, wallZ, wallMat);
+    makePanel(9.5, 26.0, 0.4, 7.25, 2.0, wallZ, wallMat);
+    makePanel(5.0, 14.5, 0.4, 0, -2.55, wallZ, wallMat);
+    makePanel(5.0, 7.5, 0.4, 0, 12.15, wallZ, wallMat);
+
+    // Lower rich wood wainscoting wrapping behind the 8x8 board tray so the entire viewport feels grounded in 3D wood
+    makePanel(26.0, 11.2, 0.46, 0, -1.45, wallZ + 0.08, beamMat);
+    makePanel(26.0, 0.28, 0.62, 0, 4.18, wallZ + 0.14, trimMat);
+
+    // Exterior sunlit sky + rolling hills + fluffy clouds outside the hollow attic window!
+    const skyGeo = new THREE.PlaneGeometry(7.2, 5.8);
+    const skyMesh = new THREE.Mesh(skyGeo, skyMat);
+    skyMesh.position.set(0, 6.75, wallZ - 1.35);
+    atticGroup.add(skyMesh);
+
+    const hillGeo = new THREE.SphereGeometry(2.6, 20, 12);
+    const hillMat = new THREE.MeshStandardMaterial({ color: '#78c48d', roughness: 0.90 });
+    const hill1 = new THREE.Mesh(hillGeo, hillMat);
+    hill1.scale.set(1.6, 0.52, 0.35);
+    hill1.position.set(-1.35, 4.75, wallZ - 0.95);
+    const hill2 = new THREE.Mesh(hillGeo, hillMat);
+    hill2.scale.set(1.4, 0.46, 0.35);
+    hill2.position.set(1.85, 4.65, wallZ - 1.05);
+    atticGroup.add(hill1, hill2);
+
+    const cloudGeo = new THREE.SphereGeometry(0.42, 12, 10);
+    const makeCloud = (cx: number, cy: number, cz: number, s: number) => {
+      const g = new THREE.Group();
+      const c1 = new THREE.Mesh(cloudGeo, cloudMat);
+      const c2 = new THREE.Mesh(cloudGeo, cloudMat);
+      c2.scale.setScalar(0.75);
+      c2.position.set(0.38, -0.06, 0);
+      const c3 = new THREE.Mesh(cloudGeo, cloudMat);
+      c3.scale.setScalar(0.68);
+      c3.position.set(-0.35, -0.08, 0);
+      g.add(c1, c2, c3);
+      g.scale.set(s * 1.25, s * 0.72, 0.6);
+      g.position.set(cx, cy, cz);
+      atticGroup.add(g);
+    };
+    makeCloud(-1.1, 7.65, wallZ - 0.92, 0.95);
+    makeCloud(1.35, 7.15, wallZ - 0.85, 0.82);
+
+    // Deep window casing + cross mullions
+    makePanel(0.28, 4.05, 0.72, -2.54, 6.55, wallZ + 0.08, trimMat);
+    makePanel(0.28, 4.05, 0.72, 2.54, 6.55, wallZ + 0.08, trimMat);
+    makePanel(5.36, 0.28, 0.72, 0, 8.50, wallZ + 0.08, trimMat);
+    makePanel(5.36, 0.30, 0.82, 0, 4.55, wallZ + 0.14, trimMat);
+    makePanel(0.14, 3.88, 0.16, 0, 6.52, wallZ + 0.12, trimMat);
+    makePanel(4.96, 0.14, 0.16, 0, 6.45, wallZ + 0.12, trimMat);
+
+    // Diagonal pitched attic timber rafters meeting cleanly flush at the apex + ridge cap!
+    const rafterGeo = new THREE.BoxGeometry(10.0, 0.58, 0.68);
+    const rafterL = new THREE.Mesh(rafterGeo, trimMat);
+    rafterL.position.set(-4.18, 8.70, wallZ + 0.45);
+    rafterL.rotation.z = 0.56;
+    const rafterR = new THREE.Mesh(rafterGeo, trimMat);
+    rafterR.position.set(4.18, 8.70, wallZ + 0.45);
+    rafterR.rotation.z = -0.56;
+    const apexCapGeo = new THREE.BoxGeometry(1.15, 0.72, 0.78);
+    const apexCap = new THREE.Mesh(apexCapGeo, trimMat);
+    apexCap.position.set(0, 11.02, wallZ + 0.46);
+    atticGroup.add(rafterL, rafterR, apexCap);
+    this.disposableGeometries.push(apexCapGeo);
+
+    // Soft glowing sun pool over the bench behind the companion cats
+    const poolGeo = new THREE.PlaneGeometry(8.2, 5.2);
+    const pool = new THREE.Mesh(poolGeo, poolMat);
+    pool.position.set(0, 6.2, wallZ + 0.36);
+    atticGroup.add(pool);
+
+    this.disposableGeometries.push(skyGeo, hillGeo, cloudGeo, rafterGeo, poolGeo);
+    this.disposableMaterials.push(wallMat, beamMat, trimMat, skyMat, poolMat, cloudMat, hillMat);
+    this.scene.add(atticGroup);
   }
 
   private createTrayGlowTexture(): THREE.CanvasTexture {
@@ -530,7 +940,7 @@ export class BoardScene3D {
   private buildBoardTray(): {
     glowMat: THREE.MeshBasicMaterial;
     glowTexture: THREE.CanvasTexture;
-    rimAccentMat: THREE.MeshPhysicalMaterial;
+    rimAccentMat: THREE.MeshStandardMaterial;
   } {
     const boardW = this.cols * CELL_SPACING;
     const boardH = this.rows * CELL_SPACING;
@@ -550,31 +960,25 @@ export class BoardScene3D {
 
     // Outer rounded warm carved walnut-honey wood tray frame matching cozy attic aesthetic (8.32 x 8.32)
     const trayGeo = new RoundedBoxGeometry(boardW + 0.36, boardH + 0.36, 0.28, 4, 0.22);
-    const trayMat = new THREE.MeshPhysicalMaterial({
+    const trayMat = new THREE.MeshStandardMaterial({
       color: new THREE.Color('#c8854c'),
-      roughness: 0.46,
-      metalness: 0.03,
-      clearcoat: 0.32,
-      clearcoatRoughness: 0.24,
-      sheen: 0.16,
-      sheenRoughness: 0.44,
-      sheenColor: new THREE.Color('#ffdcb0'),
-      specularIntensity: 0.58,
-      specularColor: new THREE.Color('#fff0d2'),
-      envMapIntensity: 0.44,
+      roughness: 0.44,
+      metalness: 0.04,
+      envMapIntensity: 0.55,
     });
     const trayMesh = new THREE.Mesh(trayGeo, trayMat);
     trayMesh.position.set(0, 0, -0.31);
+    trayMesh.receiveShadow = true;
+    trayMesh.castShadow = true;
     this.boardGroup.add(trayMesh);
 
     // Subtle warm carved inner wood molding bevel around the recessed espresso-walnut bed
     const rimAccentGeo = new RoundedBoxGeometry(boardW + 0.19, boardH + 0.19, 0.06, 3, 0.16);
-    const rimAccentMat = new THREE.MeshPhysicalMaterial({
+    const rimAccentMat = new THREE.MeshStandardMaterial({
       color: new THREE.Color('#e8c196'),
       roughness: 0.38,
       metalness: 0.04,
-      clearcoat: 0.28,
-      envMapIntensity: 0.36,
+      envMapIntensity: 0.45,
     });
     const rimAccentMesh = new THREE.Mesh(rimAccentGeo, rimAccentMat);
     rimAccentMesh.position.set(0, 0, -0.205);
@@ -582,12 +986,10 @@ export class BoardScene3D {
 
     // Inner recessed neutral dark espresso-cocoa bed so all 5 paw palettes pop clearly
     const innerGeo = new RoundedBoxGeometry(boardW + 0.10, boardH + 0.10, 0.08, 3, 0.13);
-    const innerMat = new THREE.MeshPhysicalMaterial({
+    const innerMat = new THREE.MeshStandardMaterial({
       color: new THREE.Color('#2f221d'),
       roughness: 0.72,
       metalness: 0.01,
-      clearcoat: 0.06,
-      clearcoatRoughness: 0.40,
       envMapIntensity: 0.18,
     });
     const innerMesh = new THREE.Mesh(innerGeo, innerMat);
@@ -596,20 +998,16 @@ export class BoardScene3D {
 
     // Alternating warm dark walnut cell sockets + grounded contact shadow discs
     const socketGeo = new RoundedBoxGeometry(0.86, 0.86, 0.024, 2, 0.15);
-    const socketMatEven = new THREE.MeshPhysicalMaterial({
+    const socketMatEven = new THREE.MeshStandardMaterial({
       color: new THREE.Color('#3f2f29'),
       roughness: 0.66,
       metalness: 0.01,
-      clearcoat: 0.08,
-      clearcoatRoughness: 0.38,
       envMapIntensity: 0.18,
     });
-    const socketMatOdd = new THREE.MeshPhysicalMaterial({
+    const socketMatOdd = new THREE.MeshStandardMaterial({
       color: new THREE.Color('#352721'),
       roughness: 0.66,
       metalness: 0.01,
-      clearcoat: 0.08,
-      clearcoatRoughness: 0.38,
       envMapIntensity: 0.18,
     });
 
@@ -816,24 +1214,24 @@ export class BoardScene3D {
   }
 
   private initBeamPool(): void {
-    const coreGeo = new THREE.CylinderGeometry(0.095, 0.095, 1.5, 10);
+    const coreGeo = new THREE.CylinderGeometry(0.055, 0.055, 1.55, 12);
     coreGeo.rotateZ(Math.PI / 2);
-    const haloGeo = new THREE.CylinderGeometry(0.24, 0.24, 1.85, 12);
+    const haloGeo = new THREE.CylinderGeometry(0.18, 0.18, 1.9, 14);
     haloGeo.rotateZ(Math.PI / 2);
     this.disposableGeometries.push(coreGeo, haloGeo);
 
     for (let i = 0; i < BEAM_POOL_SIZE; i++) {
       const coreMat = new THREE.MeshBasicMaterial({
-        color: new THREE.Color('#fff9e6'),
+        color: new THREE.Color('#fff5cc'),
         transparent: true,
-        opacity: 0.95,
+        opacity: 0.78,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       });
       const haloMat = new THREE.MeshBasicMaterial({
-        color: new THREE.Color('#ffd86b'),
+        color: new THREE.Color('#ffd055'),
         transparent: true,
-        opacity: 0.56,
+        opacity: 0.34,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       });
@@ -1499,72 +1897,100 @@ export class BoardScene3D {
   }
 
   private createTileInstance(tile: Tile, row: number, col: number): TileInstance {
-    const matSet = this.pawMaterials.sets[tile.kind];
+    const catId = resolveTileCatId(tile);
+    const special: TileSpecial = tile.special ?? 'none';
+    const matSet = this.pawMaterials.getCatMaterialSet(catId, tile.kind);
     const group = new THREE.Group();
     group.position.set(this.colToX(col), this.rowToY(row), 0);
 
     const pawMesh = new THREE.Mesh(this.pawGeometries.paws[tile.kind], matSet.materials);
+    pawMesh.scale.setScalar(0.90);
+    pawMesh.castShadow = true;
+    pawMesh.receiveShadow = true;
     group.add(pawMesh);
+
+    const cushionMat = this.tileCushionMats.get(tile.kind)!;
+    const cushionMesh = new THREE.Mesh(this.tileCushionGeo, cushionMat);
+    cushionMesh.castShadow = true;
+    cushionMesh.receiveShadow = true;
+    cushionMesh.position.set(0, 0, 0);
+    cushionMesh.userData.isTileCushion = true;
+    group.add(cushionMesh);
+
+    const specialGroup = buildSpecialOverlayGroup(
+      special,
+      this.pawGeometries,
+      this.pawMaterials.specialMats,
+    );
+    if (specialGroup) {
+      group.add(specialGroup);
+    }
 
     const instance: TileInstance = {
       id: tile.id,
       kind: tile.kind,
+      catId,
+      special,
       row,
       col,
       group,
       pawMesh,
+      cushionMesh,
+      specialGroup,
       squishSpring: new SpringValue(0, 340, 18),
       disposed: false,
     };
 
     pawMesh.userData.cellTile = instance;
-
-    this.tilesGroup.add(group);
-
-    const pawAssetId = `paw_${tile.kind}`;
-    if (hasReady3DModel(pawAssetId)) {
-      void this.upgradeTileToGlb(instance, pawAssetId);
+    cushionMesh.userData.cellTile = instance;
+    if (specialGroup) {
+      specialGroup.traverse((n) => {
+        n.userData.cellTile = instance;
+      });
     }
 
+    this.tilesGroup.add(group);
     return instance;
   }
 
-  private async upgradeTileToGlb(instance: TileInstance, pawAssetId: string): Promise<void> {
-    const actor = await trySpawnActor3D(pawAssetId, new THREE.Vector3(0, 0, 0), {
-      contactShadow: false,
-    });
-    if (!actor) return;
-    if (this.disposed || instance.disposed || !instance.group.parent) {
-      actor.dispose();
-      return;
+  private syncTileInstanceVisuals(instance: TileInstance, cell: Tile): void {
+    const nextCatId = resolveTileCatId(cell);
+    const nextSpecial: TileSpecial = cell.special ?? 'none';
+
+    if (instance.kind !== cell.kind || instance.catId !== nextCatId) {
+      instance.kind = cell.kind;
+      instance.catId = nextCatId;
+      instance.pawMesh.geometry = this.pawGeometries.paws[cell.kind];
+      instance.pawMesh.material = this.pawMaterials.getCatMaterialSet(
+        nextCatId,
+        cell.kind,
+      ).materials;
+      instance.cushionMesh.material = this.tileCushionMats.get(cell.kind)!;
     }
 
-    actor.root.updateMatrixWorld(true);
-    const box = new THREE.Box3().setFromObject(actor.modelGroup);
-    const center = new THREE.Vector3();
-    box.getCenter(center);
-    if (Number.isFinite(center.y)) {
-      actor.modelGroup.position.y -= center.y;
-    }
-
-    actor.root.traverse((node) => {
-      if ((node as THREE.Mesh).isMesh) {
-        node.userData.cellTile = instance;
+    if (instance.special !== nextSpecial) {
+      if (instance.specialGroup) {
+        instance.group.remove(instance.specialGroup);
+        instance.specialGroup = null;
       }
-    });
-
-    instance.group.remove(instance.pawMesh);
-    instance.actor = actor;
-    instance.group.add(actor.root);
-    this.renderFrame();
+      instance.special = nextSpecial;
+      const specialGroup = buildSpecialOverlayGroup(
+        nextSpecial,
+        this.pawGeometries,
+        this.pawMaterials.specialMats,
+      );
+      if (specialGroup) {
+        specialGroup.traverse((n) => {
+          n.userData.cellTile = instance;
+        });
+        instance.group.add(specialGroup);
+        instance.specialGroup = specialGroup;
+      }
+    }
   }
 
   private disposeTileInstance(tile: TileInstance): void {
     tile.disposed = true;
-    if (tile.actor) {
-      tile.actor.dispose();
-      tile.actor = undefined;
-    }
     this.tilesGroup.remove(tile.group);
   }
 
@@ -1586,15 +2012,85 @@ export class BoardScene3D {
     return this.phase.type !== 'idle';
   }
 
+  private durationScale(): number {
+    return this.fastMode ? 0.55 : 1;
+  }
+
+  public setFastMode(enabled: boolean): void {
+    this.fastMode = enabled;
+  }
+
+  public isFastMode(): boolean {
+    return this.fastMode;
+  }
+
   public areTexturesReady(): boolean {
-    return this.pawMaterials.textures.isReady();
+    return this.pawMaterials.isReady();
+  }
+
+  public getTileCatIds(): string[] {
+    const ids = new Set<string>();
+    for (const tile of this.tilesById.values()) {
+      if (tile.catId) {
+        ids.add(tile.catId);
+      }
+    }
+    return Array.from(ids).sort();
   }
 
   public setHintPair(pair: [CellCoord, CellCoord] | null): void {
     this.hintPair = pair;
   }
 
-  public syncGrid(grid: BoardGrid, cascadeSteps?: CascadeStep[]): void {
+  public syncHazards(hazards?: HazardGrid | null): void {
+    if (this.disposed) return;
+
+    const activeKeys = new Set<string>();
+    if (hazards) {
+      for (let r = 0; r < this.rows; r++) {
+        const rowHazards = hazards[r];
+        if (!rowHazards) continue;
+        for (let c = 0; c < this.cols; c++) {
+          const hazard = rowHazards[c];
+          const sig = getHazardSignature(hazard);
+          if (sig === 'none' || !hazard) continue;
+          const key = `${r},${c}`;
+          activeKeys.add(key);
+
+          const existing = this.hazardCells.get(key);
+          if (existing && existing.sig === sig) continue;
+          if (existing) {
+            this.hazardsGroup.remove(existing.group);
+            this.hazardCells.delete(key);
+          }
+
+          const cellGroup = buildHazardCellGroup(
+            hazard,
+            this.pawGeometries,
+            this.pawMaterials.hazardMats,
+          );
+          if (cellGroup) {
+            cellGroup.position.set(this.colToX(c), this.rowToY(r), 0);
+            this.hazardsGroup.add(cellGroup);
+            this.hazardCells.set(key, { sig, group: cellGroup });
+          }
+        }
+      }
+    }
+
+    for (const [key, entry] of Array.from(this.hazardCells.entries())) {
+      if (!activeKeys.has(key)) {
+        this.hazardsGroup.remove(entry.group);
+        this.hazardCells.delete(key);
+      }
+    }
+  }
+
+  public syncGrid(
+    grid: BoardGrid,
+    cascadeSteps?: CascadeStep[],
+    hazards?: HazardGrid | null,
+  ): void {
     if (this.disposed) return;
 
     this.hintPair = null;
@@ -1603,6 +2099,9 @@ export class BoardScene3D {
     // Initial board population: snap immediately with zero animation
     if (this.tilesById.size === 0 && (!cascadeSteps || cascadeSteps.length === 0)) {
       this.applyGridImmediate(grid);
+      if (hazards !== undefined) {
+        this.syncHazards(hazards);
+      }
       this.renderFrame();
       return;
     }
@@ -1610,13 +2109,14 @@ export class BoardScene3D {
     if (cascadeSteps && cascadeSteps.length > 0) {
       this.pendingSteps = cascadeSteps.slice();
       this.pendingFinalGrid = grid;
+      this.pendingFinalHazards = hazards ?? null;
 
       const swapMoves = this.detectPreCascadeSwapMoves(cascadeSteps[0]);
       if (swapMoves.length > 0) {
         this.phase = {
           type: 'swap_slide',
           elapsedMs: 0,
-          durationMs: SWAP_SLIDE_MS,
+          durationMs: SWAP_SLIDE_MS * this.durationScale(),
           moves: swapMoves,
         };
       } else {
@@ -1626,7 +2126,28 @@ export class BoardScene3D {
     }
 
     // No cascade steps (e.g., shuffle, convert_color without immediate match, or level reset)
+    if (hazards !== undefined) {
+      this.syncHazards(hazards);
+    }
     this.beginSettleToGrid(grid);
+  }
+
+  public syncBoard(
+    grid: BoardGrid,
+    cascadeSteps?: CascadeStep[],
+    hazards?: HazardGrid | null,
+  ): void {
+    this.syncGrid(grid, cascadeSteps, hazards);
+  }
+
+  public renderState(
+    state: { board: BoardGrid; hazards?: HazardGrid | null; selected?: CellCoord | null },
+    cascadeSteps?: CascadeStep[],
+  ): void {
+    this.syncGrid(state.board, cascadeSteps, state.hazards);
+    if (state.selected !== undefined) {
+      this.setSelected(state.selected);
+    }
   }
 
   private clearCurrentAnimationState(): void {
@@ -1638,6 +2159,7 @@ export class BoardScene3D {
     }
     this.pendingSteps = [];
     this.pendingFinalGrid = null;
+    this.pendingFinalHazards = null;
     this.phase = { type: 'idle' };
 
     for (const tile of this.tilesById.values()) {
@@ -1656,11 +2178,11 @@ export class BoardScene3D {
         if (!cell) continue;
         keepIds.add(cell.id);
         let existing = this.tilesById.get(cell.id);
-        if (!existing || existing.kind !== cell.kind) {
-          if (existing) this.removeTileInstance(existing);
+        if (!existing) {
           existing = this.createTileInstance(cell, r, c);
           this.tilesById.set(cell.id, existing);
         } else {
+          this.syncTileInstanceVisuals(existing, cell);
           existing.row = r;
           existing.col = c;
           existing.group.position.set(this.colToX(c), this.rowToY(r), 0);
@@ -1745,6 +2267,10 @@ export class BoardScene3D {
         this.applyGridImmediate(this.pendingFinalGrid);
         this.pendingFinalGrid = null;
       }
+      if (this.pendingFinalHazards) {
+        this.syncHazards(this.pendingFinalHazards);
+        this.pendingFinalHazards = null;
+      }
       this.phase = { type: 'idle' };
       this.onAnimationIdle?.();
       return;
@@ -1757,6 +2283,7 @@ export class BoardScene3D {
         instance = this.createTileInstance(cleared.tile, cleared.coord.row, cleared.coord.col);
       } else {
         this.tilesById.delete(instance.id);
+        this.syncTileInstanceVisuals(instance, cleared.tile);
         instance.row = cleared.coord.row;
         instance.col = cleared.coord.col;
         instance.group.position.set(
@@ -1775,7 +2302,7 @@ export class BoardScene3D {
     this.phase = {
       type: 'flip',
       elapsedMs: 0,
-      durationMs: FLIP_DURATION_MS,
+      durationMs: FLIP_DURATION_MS * this.durationScale(),
       step: nextStep,
       flips,
       wave1Emitted: false,
@@ -1810,6 +2337,7 @@ export class BoardScene3D {
 
         const existing = this.tilesById.get(cell.id);
         if (existing) {
+          this.syncTileInstanceVisuals(existing, cell);
           const toX = this.colToX(c);
           const toY = this.rowToY(r);
           const fromX = existing.group.position.x;
@@ -1870,7 +2398,7 @@ export class BoardScene3D {
     this.phase = {
       type: 'gravity',
       elapsedMs: 0,
-      durationMs: GRAVITY_DURATION_MS,
+      durationMs: GRAVITY_DURATION_MS * this.durationScale(),
       moves,
     };
   }
@@ -1889,7 +2417,8 @@ export class BoardScene3D {
         const toX = this.colToX(c);
         const toY = this.rowToY(r);
 
-        if (existing && existing.kind === cell.kind) {
+        if (existing) {
+          this.syncTileInstanceVisuals(existing, cell);
           const fromX = existing.group.position.x;
           const fromY = existing.group.position.y;
           existing.row = r;
@@ -1942,7 +2471,7 @@ export class BoardScene3D {
     this.phase = {
       type: 'settle',
       elapsedMs: 0,
-      durationMs: SETTLE_DURATION_MS,
+      durationMs: SETTLE_DURATION_MS * this.durationScale(),
       moves,
     };
   }
@@ -1959,7 +2488,7 @@ export class BoardScene3D {
     this.phase = {
       type: 'invalid_swap',
       elapsedMs: 0,
-      durationMs: INVALID_SWAP_MS,
+      durationMs: INVALID_SWAP_MS * this.durationScale(),
       tileA,
       tileB,
       posA: new THREE.Vector3(this.colToX(a.col), this.rowToY(a.row), 0),
@@ -2789,9 +3318,9 @@ export class BoardScene3D {
         requiredDistH(cornerHalf, cornerHalf, trayFrontZ),
         requiredDistH(trayHalf, 0, trayFrontZ),
         requiredDistH(trayHalf - trayCornerRadius, -trayHalf, trayFrontZ),
-      ) * 1.015;
+      ) * 1.08;
 
-    this.cameraRestTarget.set(0, targetY, 0);
+    this.cameraRestTarget.set(0, targetY + 0.34, 0);
     this.cameraRestPosition.set(0, targetY - dist * sinTilt, dist * cosTilt);
     this.applyCameraPose();
 
@@ -2874,7 +3403,7 @@ export class BoardScene3D {
       ) {
         continue;
       }
-      targets.push(tile.actor ? tile.actor.root : tile.pawMesh);
+      targets.push(tile.group);
     }
 
     if (targets.length > 0) {
@@ -2998,7 +3527,7 @@ export class BoardScene3D {
         this.rafId = null;
         return;
       }
-      const dtMs = Math.min(85, Math.max(0, nowMs - this.lastFrameTimeMs));
+      const dtMs = Math.min(160, Math.max(0, nowMs - this.lastFrameTimeMs));
       const dtSec = dtMs * 0.001;
       this.lastFrameTimeMs = nowMs;
       this.totalTimeSec += dtSec;
@@ -3045,7 +3574,18 @@ export class BoardScene3D {
     }
 
     for (const tile of this.tilesById.values()) {
-      tile.actor?.update(dtSec);
+      if (tile.specialGroup) {
+        if (tile.special === 'prism') {
+          tile.specialGroup.rotation.z += dtSec * 1.45;
+        } else if (tile.special === 'bomb') {
+          const spark = tile.specialGroup.getObjectByName('bomb_spark');
+          if (spark) {
+            const pulse = 0.85 + 0.35 * Math.sin(this.totalTimeSec * 9.0 + tile.id);
+            spark.scale.setScalar(pulse);
+            spark.rotation.z += dtSec * 4.5;
+          }
+        }
+      }
     }
 
     if (!this.isAnimating && this.selectedCoord && this.isValidCell(this.selectedCoord)) {
@@ -3107,7 +3647,8 @@ export class BoardScene3D {
               baseY + dy * nudge * dir,
               0.10 + hintWave * 0.08,
             );
-            tile.group.rotation.set(0, 0, Math.sin(this.totalTimeSec * 6.0) * 0.045 * dir);
+            // Keep resting & hinted tiles cleanly level (no crooked square rotation)
+            tile.group.rotation.set(0, 0, 0);
           } else {
             if (Math.abs(q) < 1e-4 && Math.abs(tile.squishSpring.velocity) < 1e-4) {
               tile.squishSpring.position = 0;
@@ -3241,7 +3782,6 @@ export class BoardScene3D {
       }
 
       for (const flip of this.phase.flips) {
-        flip.tile.actor?.update(dtMs * 0.001);
         flip.angleRad = rotY;
         flip.tile.group.rotation.set(rotX, rotY, 0);
         flip.tile.group.position.z = zLift;
@@ -3316,6 +3856,9 @@ export class BoardScene3D {
         const completedStep = this.phase.step;
         for (const flip of this.phase.flips) {
           this.disposeTileInstance(flip.tile);
+        }
+        if (completedStep.hazardsAfterStep) {
+          this.syncHazards(completedStep.hazardsAfterStep);
         }
         this.beginGravityPhase(completedStep.gridAfterRefill);
       }
@@ -3440,6 +3983,11 @@ export class BoardScene3D {
     }
     this.tilesById.clear();
 
+    for (const entry of this.hazardCells.values()) {
+      this.hazardsGroup.remove(entry.group);
+    }
+    this.hazardCells.clear();
+
     for (const slot of this.companionSlots) {
       this.disposeCompanionSlot(slot);
     }
@@ -3505,10 +4053,14 @@ export class BoardScene3D {
     for (const mat of this.disposableMaterials) {
       mat.dispose();
     }
+    for (const tex of this.disposableTextures) {
+      tex.dispose();
+    }
+    this.disposableTextures.length = 0;
     this.trayGlowTexture.dispose();
 
     disposePawGeometries(this.pawGeometries);
-    disposePawMaterialBank(this.pawMaterials);
+    this.pawMaterials.dispose();
 
     this.envTarget.dispose();
     this.pmremGenerator.dispose();
